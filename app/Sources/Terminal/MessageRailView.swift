@@ -97,9 +97,10 @@ struct RailLayout: Equatable {
 }
 
 /// The message rail (the Scrubber): a dot at the right edge of an omp tmux
-/// tab for each agent message, where it starts in the pane's history; read
-/// 3 pt in the text colour at 30 %, unread 4 pt in the accent, the message
-/// the stopped agent waits on a 6 pt ring. Pressing and sliding along the
+/// tab for each agent message the extension's decider marked, where it
+/// starts in the pane's history; 3 pt in the text colour at 30 %, 4 pt in
+/// the accent while one that needs the user is unread, the message the
+/// stopped agent waits on a 6 pt ring. Pressing and sliding along the
 /// edge shows a glass column with the message under the finger (its first
 /// line and age); lifting there, or a tap on a dot, scrolls tmux to it with
 /// its first line on the pane's second row. Below the track is live.
@@ -247,7 +248,7 @@ final class MessageRailView: UIView {
     let newest = rail.messages.last?.id
     groups = RailLayout.groups(rail.marks.map { mark in
       RailLayout.Dot(id: mark.message.id, y: layout.y(Double(mark.line - 1) / Double(pane.lines)),
-                     unread: !rail.isRead(mark.message.id), needsYou: rail.agentStopped && mark.message.id == newest)
+                     unread: rail.isUnread(mark.message), needsYou: rail.agentStopped && mark.message.id == newest)
     })
     CATransaction.begin()
     CATransaction.setDisableActions(true)

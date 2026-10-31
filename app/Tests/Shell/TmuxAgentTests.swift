@@ -64,9 +64,9 @@ final class TmuxAgentTests: XCTestCase {
   }
 
   // Bug: a mid-turn message (no state change) never reached the rail until the agent stopped.
-  func testTheMessageCountIsReadAndAnOlderExtensionHasNone() {
-    XCTAssertEqual(agents(line(payload: payload(state: "working", extra: #","n":7"#)))["$0"]?.messages, 7)
-    XCTAssertNil(agents(line(payload: payload(state: "working")))["$0"]?.messages)
+  func testTheMessageChangeCountIsReadAndAnOlderExtensionHasNone() {
+    XCTAssertEqual(agents(line(payload: payload(state: "working", extra: #","n":7"#)))["$0"]?.messageChanges, 7)
+    XCTAssertNil(agents(line(payload: payload(state: "working")))["$0"]?.messageChanges)
   }
 
   func testTodoWithoutCurrentTask() {

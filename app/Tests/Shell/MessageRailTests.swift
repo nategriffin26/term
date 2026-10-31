@@ -9,7 +9,7 @@ final class MessageRailTests: XCTestCase {
   private typealias Line = (number: Int, text: String)
 
   private func message(_ id: String, _ head: String) -> MessageRail.Message {
-    MessageRail.Message(id: id, time: Date(timeIntervalSince1970: 1_792_987_200), head: head)
+    MessageRail.Message(id: id, time: Date(timeIntervalSince1970: 1_792_987_200), head: head, kind: .attention)
   }
 
   /// A refresh's output as the host prints it (MessageRail.refreshCommand).
@@ -17,7 +17,7 @@ final class MessageRailTests: XCTestCase {
     Data(([pane, messages, read, lines.joined(separator: "\n")].joined(separator: "\n\u{1E}\n") + "\n").utf8)
   }
 
-  private let twoMessages = #"{"v":1,"m":[{"i":"a","t":1792987200,"h":"First answer."},{"i":"b","t":1792987260,"h":"The fix is in."}]}"#
+  private let twoMessages = #"{"v":2,"m":[{"i":"a","t":1792987200,"h":"First answer.","k":"a"},{"i":"b","t":1792987260,"h":"The fix is in.","k":"a"}]}"#
 
   /// A host that answers refreshes with `refresh` (by call), jumps with `jump`, and records every command;
   /// the first `failedWrites` writes to `@read` fail.
@@ -69,9 +69,26 @@ final class MessageRailTests: XCTestCase {
     let unlisted = MessageRail.parseRefresh(refreshOutput(messages: ""))
     XCTAssertNotNil(unlisted.pane)
     XCTAssertEqual(unlisted.messages, [])
-    let malformed = #"{"v":1,"m":[{"i":"a","t":1,"h":""},{"t":2,"h":"no id"},{"i":"c","h":"no time"},{"i":"d","t":3,"h":"kept"}]}"#
+    let malformed = #"{"v":2,"m":[{"i":"a","t":1,"h":""},{"t":2,"h":"no id"},{"i":"c","h":"no time"},{"i":"d","t":3,"h":"kept"}]}"#
     XCTAssertEqual(MessageRail.parseMessages(malformed).map(\.id), ["d"])
-    XCTAssertEqual(MessageRail.parseMessages(#"{"v":2,"m":[{"i":"a","t":1,"h":"x"}]}"#), [], "a future format is not guessed at")
+    XCTAssertEqual(MessageRail.parseMessages(#"{"v":3,"m":[{"i":"a","t":1,"h":"x"}]}"#), [], "a future format is not guessed at")
+  }
+
+  // Bug: every note the agent wrote got a mark and showed unread; only what the decider marked may, and only what
+  // needs the user shows unread.
+  func testOnlyMarkedMessagesAreSearchedAndOnlyAttentionIsUnread() async {
+    let list = #"{"v":2,"m":[{"i":"a","t":1,"h":"Needs you.","k":"a"},{"i":"s","t":2,"h":"Worth a look.","k":"s"},"#
+      + #"{"i":"h","t":3,"h":"Next I will.","k":"h"},{"i":"u","t":4,"h":"Mid-turn.","k":"x"},{"i":"n","t":5,"h":"Newest."}]}"#
+    XCTAssertEqual(MessageRail.parseMessages(list).map(\.kind), [.attention, .shown, .hidden, .undecided, .undecided])
+    let host = FakeHost()
+    let lines = ["10:Needs you.", "20:Worth a look.", "30:Next I will.", "40:Mid-turn.", "50:Newest."]
+    host.fallbackRefresh = refreshOutput(messages: list, lines: lines)
+    let rail = rail(host)
+    await rail.refreshed()
+    XCTAssertFalse(host.commands.last?.contains("Next I will.") ?? true, "a hidden head is never searched for")
+    XCTAssertEqual(rail.marks.map(\.message.id), ["a", "s"])
+    XCTAssertEqual(rail.unread.map(\.id), ["a"])
+    XCTAssertEqual(rail.messages.last?.id, "n", "the newest stays known for the stopped agent's ring")
   }
 
   // MARK: - Locating
@@ -145,18 +162,18 @@ final class MessageRailTests: XCTestCase {
     let host = FakeHost()
     host.fallbackRefresh = refreshOutput(messages: "")
     let rail = rail(host)
-    rail.agentChanged(messages: 3, stopped: false)
+    rail.agentChanged(messageChanges: 3, stopped: false)
     try await Task.sleep(for: .milliseconds(100))
     XCTAssertEqual(host.commands.count, 0)
     rail.isShown = true
-    rail.agentChanged(messages: 4, stopped: false)
+    rail.agentChanged(messageChanges: 4, stopped: false)
     try await Task.sleep(for: .milliseconds(100))
     XCTAssertEqual(host.commands.count, 1)
-    rail.agentChanged(messages: 4, stopped: false)
+    rail.agentChanged(messageChanges: 4, stopped: false)
     try await Task.sleep(for: .milliseconds(100))
     XCTAssertEqual(host.commands.count, 1, "nothing new")
     XCTAssertFalse(rail.agentStopped)
-    rail.agentChanged(messages: 4, stopped: true)
+    rail.agentChanged(messageChanges: 4, stopped: true)
     XCTAssertTrue(rail.agentStopped)
   }
 

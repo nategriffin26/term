@@ -13,8 +13,10 @@ interface EventHarness {
   tick(ms?: number): Promise<void>;
 }
 /** `options`: pane options tmux already holds ("@diagrams", "@messages", "@read"), kept as the extension sets them;
- *  `branch`: the session entries `getBranch()` returns. */
-function harness({ options = {} as Record<string, string>, branch = [] as object[] } = {}) {
+ *  `branch`: the session entries `getBranch()` returns; `decider`: the small model's reply to each request (a throw
+ *  is a failed call), or none when no model resolves; `key`: the registry's credential lookup. */
+function harness({ options = {} as Record<string, string>, branch = [] as object[], decider = undefined as ((content: string) => string) | undefined,
+                   key = async () => "key" } = {}) {
   let clock = 1_792_987_200_100;
   let held = false;
   let seen = 0;
@@ -23,16 +25,24 @@ function harness({ options = {} as Record<string, string>, branch = [] as object
   const commands: string[][] = [];
   const timers = new Map<object, () => void>();
   const handlers = new Map<string, Function>();
+  const asked: Array<{ model: string; content: string }> = [];
   const ctx = {
     mode: "tui", agent: { kind: "main" }, isIdle: () => true,
     sessionManager: { getBranch: () => branch },
+    models: { resolve: (spec: string) => (decider && spec === "anthropic/claude-haiku-5-5" ? { provider: "anthropic", id: "claude-haiku-5-5" } : undefined) },
+    modelRegistry: { getApiKey: key },
     setTimeout(fn: () => void) { const id = {}; timers.set(id, fn); return id; },
     setInterval() { return {}; }, clearTimer(id: object) { timers.delete(id); },
   };
   const pi = { on: (name: string, fn: Function) => handlers.set(name, fn) };
   vm.runInNewContext(source + "\ntermAgent(pi);", {
     pi, process: { env: { TMUX: "private", TMUX_PANE: "%0" }, pid: 1 },
-    Date: { now: () => clock }, existsSync: () => true, createHash,
+    Date: { now: () => clock }, existsSync: () => true, createHash, AbortController,
+    async completeSimple(model: { id: string }, context: { messages: Array<{ content: string }> }) {
+      const content = context.messages[0].content;
+      asked.push({ model: model.id, content });
+      return { role: "assistant", content: [{ type: "text", text: decider!(content) }] };
+    },
     execFile(_file: string, args: string[], _options: object, callback: Function) {
       commands.push(args);
       const finish = () => {
@@ -53,6 +63,8 @@ function harness({ options = {} as Record<string, string>, branch = [] as object
   });
   return {
     commands,
+    /** The decider's requests. */
+    asked,
     emit: (name: string, event = {}, context: object = ctx) => handlers.get(name)?.(event, context),
     get agent() { return agent!; },
     /** The last `@diagrams` value written. */
@@ -285,7 +297,7 @@ finally:
   });
 });
 
-type Listed = { v: number; m: Array<{ i: string; t: number; h: string }> };
+type Listed = { v: number; m: Array<{ i: string; t: number; h: string; k?: string }> };
 const listed = (h: { options: Record<string, string> }) => JSON.parse(h.options["@messages"]) as Listed;
 const heads = (h: { options: Record<string, string> }) => listed(h).m.map(e => e.h);
 const read = (h: { options: Record<string, string> }) => (h.options["@read"] ?? "").split(" ").filter(Boolean).sort();
@@ -339,16 +351,17 @@ describe("Term omp messages", () => {
   test("an ask lists each question after the message's text, ids ending q, q2", async () => {
     const h = harness();
     await h.emit("session_start");
+    await h.emit("agent_start");
     const ask = { type: "toolCall", name: "ask", arguments: { questions: [
       { id: "a", question: "Which **build** should I install on the Duo tonight?" },
       { id: "b", question: "Keep the old one?\nIt still works." },
     ] } };
     await h.emit("message_end", { message: reply(T1, "Two builds are ready.", [ask]) });
     await h.tick();
-    expect(listed(h)).toEqual({ v: 1, m: [
+    expect(listed(h)).toEqual({ v: 2, m: [
       { i: I1, t: 1_792_987_200, h: "Two builds are ready." },
-      { i: I1 + "q", t: 1_792_987_200, h: "Which build should I install on" },
-      { i: I1 + "q2", t: 1_792_987_200, h: "Keep the old one?" },
+      { i: I1 + "q", t: 1_792_987_200, h: "Which build should I install on", k: "a" },
+      { i: I1 + "q2", t: 1_792_987_200, h: "Keep the old one?", k: "a" },
     ] });
   });
 
@@ -363,7 +376,6 @@ describe("Term omp messages", () => {
     expect(kept.at(-1)!.h).toStartWith("Message 399 ");
     expect(kept[0].h).not.toStartWith("Message 0 ");
     expect(kept.length).toBeGreaterThan(100);
-    expect(h.agent.n).toBe(400);
   });
 
   // Bug: rolling the extension out would show every old message as unread on every pane.
@@ -374,7 +386,6 @@ describe("Term omp messages", () => {
     await h.tick();
     expect(listed(h).m.map(e => e.i)).toEqual([I1, I2]);
     expect(read(h)).toEqual([I1, I2]);
-    expect(h.agent.n).toBe(2);
   });
 
   // Bug: restarting omp (or resuming) would mark unread messages read, or keep ids of messages long gone.
@@ -433,5 +444,91 @@ finally:
     tmux("kill-server")
 `, `term-extension-test-${process.pid}`, JSON.stringify(writes), `${I1} ${I2} viewed`], { stdin: "ignore", stdout: "inherit", stderr: "inherit" });
     expect(await child.exited).toBe(0);
+  });
+
+  /** Ends a turn whose messages the branch already holds, and lets the decider's round finish. */
+  async function stop(h: EventHarness, last: object) {
+    await h.emit("agent_end", { messages: [last] });
+    for (let i = 0; i < 4; i++) await h.tick();
+  }
+  const kinds = (h: { options: Record<string, string> }) => Object.fromEntries(listed(h).m.map(e => [e.i, e.k]));
+
+  // Bug: every "I'll do X next" note got a mark, so the rail filled with dots that say nothing.
+  test("a message stays unmarked until the decider rules at the stop; narration is hidden, the newest never", async () => {
+    const branch: object[] = [];
+    const h = harness({ branch, decider: () => JSON.stringify({ [I1]: "h", [I2]: "h" }) });
+    await h.emit("session_start");
+    await h.emit("agent_start");
+    const narration = reply(T1, "Next I'll read the build logs.");
+    const answer = reply(T2, "The build fails: the signing key expired.");
+    for (const m of [narration, answer]) {
+      branch.push(entry(m));
+      await h.emit("message_end", { message: m });
+    }
+    await h.tick();
+    expect(kinds(h)).toEqual({ [I1]: undefined, [I2]: undefined });
+    const before = h.agent.n!;
+    await stop(h, answer);
+    expect(kinds(h)).toEqual({ [I1]: "h", [I2]: "s" });
+    expect(h.agent.n!).toBeGreaterThan(before);
+    expect(h.asked).toHaveLength(1);
+    expect(h.asked[0].model).toBe("claude-haiku-5-5");
+    expect(h.asked[0].content).toContain(`[agent ${I1}] Next I'll read the build logs.`);
+    expect(h.asked[0].content).toEndWith(`Decide: ${I1}, ${I2}`);
+  });
+
+  // Bug: a message a later one repeats or settles stayed highlighted as something still to read.
+  test("at each stop the unread \"a\" are decided again; read ones and decided others are not asked", async () => {
+    const branch: object[] = [];
+    const h = harness({ branch, decider: (content) =>
+      JSON.stringify(content.includes("Fixed:") ? { [I1]: "s", [I3]: "a" } : { [I1]: "a", [I2]: "a" }) });
+    await h.emit("session_start");
+    await h.emit("agent_start");
+    const pick = reply(T2, "Pick a name for the app.");
+    for (const m of [reply(T1, "Tests fail on the Duo."), pick]) {
+      branch.push(entry(m));
+      await h.emit("message_end", { message: m });
+    }
+    await stop(h, pick);
+    expect(kinds(h)).toEqual({ [I1]: "a", [I2]: "a" });
+    // Term's append once I2's first line has been on screen.
+    h.options["@read"] = `${h.options["@read"] ?? ""} ${I2}`;
+    const fixed = reply(T3, "Fixed: tests pass on the Duo now.");
+    branch.push(entry({ role: "user", content: "fix the tests" }), entry(fixed));
+    await h.emit("agent_start");
+    await h.emit("message_end", { message: fixed });
+    await stop(h, fixed);
+    expect(h.asked.at(-1)!.content).toContain("[user] fix the tests");
+    expect(h.asked.at(-1)!.content).toEndWith(`Decide: ${I1}, ${I3}`);
+    expect(kinds(h)).toEqual({ [I1]: "s", [I2]: "a", [I3]: "a" });
+  });
+
+  // Bug: with no model, a failed login, or a reply that is not JSON, messages stayed undecided and Term never marked
+  // them.
+  test("a round with no model, no credential or an unreadable reply makes the undecided \"s\" and keeps the rest", async () => {
+    const noLogin = async (): Promise<string> => { throw new Error("login expired"); };
+    for (const [decider, key] of [[undefined, undefined], [() => "{}", noLogin], [() => "I think the first one matters.", undefined]] as const) {
+      const branch: object[] = [];
+      const h = harness({ branch, decider, key });
+      await h.emit("session_start");
+      await h.emit("agent_start");
+      const ask = { type: "toolCall", name: "ask", arguments: { questions: [{ question: "Ship it?" }] } };
+      const m = reply(T1, "Ready to ship.", [ask]);
+      branch.push(entry(m));
+      await h.emit("message_end", { message: m });
+      await stop(h, m);
+      expect(kinds(h)).toEqual({ [I1]: "s", [I1 + "q"]: "a" });
+    }
+  });
+
+  // Bug: restarting omp would ask the model again about every message, and could hide one already shown.
+  test("a restart keeps the kinds the pane listed and asks only about the undecided", async () => {
+    const before = { v: 2, m: [{ i: I1, t: 1, h: "First answer.", k: "h" }, { i: I2, t: 1, h: "Second answer.", k: "s" }] };
+    const branch = [entry(reply(T1, "First answer.")), entry(reply(T2, "Second answer.")), entry(reply(T3, "Third answer."))];
+    const h = harness({ options: { "@messages": JSON.stringify(before), "@read": "" }, branch, decider: () => JSON.stringify({ [I3]: "a" }) });
+    await h.emit("session_start");
+    for (let i = 0; i < 4; i++) await h.tick();
+    expect(kinds(h)).toEqual({ [I1]: "h", [I2]: "s", [I3]: "a" });
+    expect(h.asked.map(r => r.content.split("Decide: ")[1])).toEqual([I3]);
   });
 });

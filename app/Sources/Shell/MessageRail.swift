@@ -10,10 +10,24 @@ import Foundation
 @MainActor
 final class MessageRail {
   struct Message: Equatable, Sendable {
+    /// Whether it gets a mark, as the extension's decider ruled.
+    enum Kind: Equatable, Sendable {
+      /// The user still needs to read it or act on it: its mark shows unread until he does.
+      case attention
+      /// Worth a mark, nothing to act on.
+      case shown
+      case hidden
+      /// Not ruled on yet: the agent's turn has not stopped.
+      case undecided
+    }
+
     var id: String
     var time: Date
     /// How its first line starts on the terminal.
     var head: String
+    var kind: Kind
+
+    var isMarked: Bool { kind == .attention || kind == .shown }
   }
 
   /// A message found in the history.
@@ -46,7 +60,7 @@ final class MessageRail {
   let tmuxSession: String
   private let exec: Exec
   private(set) var pane: Pane?
-  /// Newest last, as published.
+  /// Newest last, as published, marked or not.
   private(set) var messages: [Message] = []
   /// Oldest first.
   private(set) var marks: [Mark] = []
@@ -59,7 +73,7 @@ final class MessageRail {
   private var sending: Set<String> = []
   /// The agent stopped for the user: its newest message is the one it waits on.
   private(set) var agentStopped = false
-  private var agentMessages: Int?
+  private var agentMessageChanges: Int?
   /// The terminal shows this rail: only then does a new message refresh it.
   var isShown = false
   /// Marks, read state or the pane changed.
@@ -97,8 +111,11 @@ final class MessageRail {
 
   func isRead(_ id: String) -> Bool { hostRead.contains(id) || readHere.contains(id) }
 
-  /// Messages not yet read, located or not.
-  var unread: [Message] { messages.filter { !isRead($0.id) } }
+  /// It needs the user and he has not read it: only such a mark shows unread.
+  func isUnread(_ message: Message) -> Bool { message.kind == .attention && !isRead(message.id) }
+
+  /// Messages that need the user and are not yet read, located or not.
+  var unread: [Message] { messages.filter(isUnread) }
 
   // MARK: - Refresh
 
@@ -137,13 +154,13 @@ final class MessageRail {
   private func run() async {
     lastRefresh = .now
     // The heads already known go with the read; new ones need a second pass.
-    var heads = Set(messages.map(\.head))
+    var heads = Set(messages.filter(\.isMarked).map(\.head))
     var result: Refresh?
     for _ in 0..<2 {
       guard let output = await exec(Self.refreshCommand(tmuxSession: tmuxSession, heads: heads.sorted())) else { break }
       let read = Self.parseRefresh(output)
       result = read
-      let fresh = Set(read.messages.map(\.head))
+      let fresh = Set(read.messages.filter(\.isMarked).map(\.head))
       if fresh.isSubset(of: heads) { break }
       heads = fresh
     }
@@ -165,7 +182,7 @@ final class MessageRail {
     readHere.subtract(hostRead)
     // A message no longer listed needs no write.
     readHere.formIntersection(read.messages.map(\.id))
-    marks = read.pane == nil ? [] : Self.locate(read.messages, in: read.lines)
+    marks = read.pane == nil ? [] : Self.locate(read.messages.filter(\.isMarked), in: read.lines)
     logLocated()
     onChange?()
     sendReads(readHere.sorted())
@@ -174,9 +191,9 @@ final class MessageRail {
   /// One device log line whenever what the rail found changes.
   private func logLocated() {
     let located = Set(marks.map(\.message.id))
-    let missing = messages.filter { !located.contains($0.id) }
-    let line = "messages=\(messages.count) located=\(located.count) unlocated=\(missing.count)"
-      + " unlocated_unread=\(missing.count { !isRead($0.id) })"
+    let missing = messages.filter { $0.isMarked && !located.contains($0.id) }
+    let line = "messages=\(messages.count) marked=\(messages.count(where: \.isMarked)) located=\(located.count)"
+      + " unlocated=\(missing.count) unlocated_unread=\(missing.count(where: isUnread))"
     guard line != logged else { return }
     logged = line
     DiagnosticLog.record(.rail, "located", "tmux=\(DiagnosticLog.name(tmuxSession)) " + line)
@@ -184,13 +201,13 @@ final class MessageRail {
 
   // MARK: - Agent
 
-  /// The agent poll's view of this session: a new message, or a change of
-  /// state, refreshes a rail on screen.
-  func agentChanged(messages count: Int?, stopped: Bool) {
+  /// The agent poll's view of this session: a change to its messages (a
+  /// new one, or the decider's ruling), or a change of state, refreshes a rail on screen.
+  func agentChanged(messageChanges: Int?, stopped: Bool) {
     let stoppedChanged = stopped != agentStopped
     agentStopped = stopped
-    let newMessages = count != agentMessages
-    agentMessages = count
+    let newMessages = messageChanges != agentMessageChanges
+    agentMessageChanges = messageChanges
     if stoppedChanged { onChange?() }
     if newMessages || stoppedChanged, isShown { refresh() }
   }
@@ -200,7 +217,7 @@ final class MessageRail {
     let agent = withObservationTracking(read) { [weak self] in
       Task { @MainActor in self?.observeAgent(host: host) }
     }
-    agentChanged(messages: agent?.messages, stopped: agent?.state.isStop == true)
+    agentChanged(messageChanges: agent?.messageChanges, stopped: agent?.state.isStop == true)
   }
 
   // MARK: - Reading
@@ -222,7 +239,7 @@ final class MessageRail {
     let above = pane.historySize - (pane.inCopyMode ? pane.scrollPosition : 0)
     var done: [String] = []
     var seen: Set<String> = []
-    for mark in marks where !isRead(mark.message.id) {
+    for mark in marks where isUnread(mark.message) {
       let row = mark.line - 1 - above
       guard rows.indices.contains(row), rows[row].contains(mark.message.head) else { continue }
       seen.insert(mark.message.id)
@@ -401,14 +418,20 @@ extension MessageRail {
                 scrollPosition: f.count > 6 ? Int(f[6]) ?? 0 : 0)
   }
 
-  /// `@messages` as published (`{"v":1,"m":[{"i","t","h"}]}`); entries missing a field are dropped.
+  /// `@messages` as published (`{"v":2,"m":[{"i","t","h","k"}]}`); entries missing a field are dropped.
   static func parseMessages(_ text: String) -> [Message] {
     guard let value = try? JSONSerialization.jsonObject(with: Data(text.trimmingCharacters(in: .whitespacesAndNewlines).utf8)) as? [String: Any],
-          value["v"] as? Int == 1, let list = value["m"] as? [[String: Any]] else { return [] }
+          value["v"] as? Int == 2, let list = value["m"] as? [[String: Any]] else { return [] }
     return list.compactMap { m in
       guard let id = m["i"] as? String, !id.isEmpty, let head = m["h"] as? String, !head.isEmpty,
             let time = (m["t"] as? NSNumber)?.doubleValue else { return nil }
-      return Message(id: id, time: Date(timeIntervalSince1970: time), head: head)
+      let kind: Message.Kind = switch m["k"] as? String {
+      case "a": .attention
+      case "s": .shown
+      case "h": .hidden
+      default: .undecided
+      }
+      return Message(id: id, time: Date(timeIntervalSince1970: time), head: head, kind: kind)
     }
   }
 

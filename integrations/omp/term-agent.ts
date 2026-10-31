@@ -8,8 +8,8 @@
 //   rewrites it every 30 s) · pid · title · doing (current step) · todo [done, total, current] · q and opts (the
 //   question and its choices, or the tool waiting for approval) · last (the final answer, cut) · took (seconds the
 //   turn ran) · stop {at, why} (the last time it stopped for you) · model · think · ctx (% of the context window) ·
-//   cost (USD, subagents included) · subs (subagents running) · cwd · branch · n (messages listed in `@messages` since
-//   omp started, so a reader polling `@agent` sees a new one)
+//   cost (USD, subagents included) · subs (subagents running) · cwd · branch · n (grows whenever `@messages` changes,
+//   so a reader polling `@agent` sees a new message or decision)
 // Strings are cut short and non-ASCII is \u-escaped, so the value survives a tmux without a UTF-8 locale.
 //
 // It also keeps the Mermaid sources of this session's answers in the pane option `@diagrams`, so Term can draw the
@@ -19,15 +19,19 @@
 // in the pane's history. And it tells the model, in the system prompt, how to draw diagrams that read on a phone.
 //
 // And it lists this session's messages in the pane option `@messages`, so Term can mark where each one starts in the
-// pane's history: {"v":1,"m":[{"i":id,"t":unix s,"h":head}]}, newest last, at most 12 KB (oldest dropped first),
-// \u-escaped the same way. A message is an answer or a note with text (thinking and tool output never are), or a
-// question it asks. id is the message's timestamp in ms, base 36, with "q" (then "q2", "q3"…) for the questions of an
+// pane's history: {"v":2,"m":[{"i":id,"t":unix s,"h":head,"k":kind}]}, newest last, at most 12 KB (oldest dropped
+// first), \u-escaped the same way. A message is an answer or a note with text (thinking and tool output never are), or
+// a question it asks. id is the message's timestamp in ms, base 36, with "q" (then "q2", "q3"…) for the questions of an
 // ask. head is how its first prose line starts on the terminal: markdown stripped, ending after a link's text (omp
-// prints the URL after it), at most 32 characters, cut back to a word. The pane option `@read` holds the ids the user
-// has read, space-separated, appended with `set-option -F '#{@read} id'` (Term when a message's first line has been on
-// screen, and this extension when the user prompts or answers: the newest). When omp starts, messages that were not
-// listed before are read (no flood of old marks), and ids no longer listed leave `@read`.
+// prints the URL after it), at most 32 characters, cut back to a word. kind says whether it gets a mark: "a" the user
+// still needs to read it or act on it, "s" worth jumping back to, "h" no mark; absent until decided. A question is "a"
+// at once; the rest are decided when the agent stops, by a small model reading the conversation (DECIDER), which also
+// decides again each unread "a" so one a later message repeats or settles drops to "s". The pane option `@read` holds
+// the ids the user has read, space-separated, appended with `set-option -F '#{@read} id'` (Term when a message's first
+// line has been on screen, and this extension when the user prompts or answers: the newest). When omp starts, messages
+// that were not listed before are read (no flood of old marks), and ids no longer listed leave `@read`.
 // @ts-nocheck
+import { completeSimple } from "@oh-my-pi/pi-ai";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -44,6 +48,23 @@ const DIAGRAMS_CAP = 12_000;
 const MESSAGES_CAP = 12_000;
 /** Characters of a message's first line that Term finds it by. */
 const HEAD_MAX = 32;
+/** Models that decide which messages get a mark, first resolvable wins: Haiku on the user's Anthropic login, else the
+ *  session's cheap roles. */
+const DECIDER = ["anthropic/claude-haiku-5-5", "@tiny", "@smol"];
+/** Conversation items the decider reads, newest last, and characters of each. */
+const DECIDE_ITEMS = 80;
+const DECIDE_TEXT_MAX = 1_500;
+const DECIDE_TIMEOUT_MS = 45_000;
+const DECIDE_PROMPT = [
+  "You choose which of a coding agent's messages get a mark on the edge of the user's phone terminal. The user taps a mark to jump back to that message, and a highlighted mark tells him he still has to read it. Fewer marks are better: mark only what he would miss.",
+  "",
+  "You get the conversation, oldest first: [user] is what he typed or answered; [agent ID] is an agent message with its id. For each id listed under Decide, pick one kind:",
+  '- "a": he still needs to read it or act on it: the outcome of work he asked for, a question or decision for him, a failure, risk or blocker, something he must do, a link or value he will use. Only when nothing later in the conversation repeats it, supersedes it or settles it (a later summary saying the same, a later fix, his own reply to it).',
+  '- "s": worth jumping back to, nothing left to act on: a substantive explanation, finding or result, or an "a" message that something later repeats or settles.',
+  '- "h": no mark: saying what it will do next, progress narration, acknowledgements, restating the request, anything with no content of its own.',
+  "",
+  'Reply with only a JSON object mapping every id under Decide to its kind, like {"id1":"a","id2":"h"}.',
+].join("\n");
 
 const DIAGRAMS = [
   "# Diagrams",
@@ -197,7 +218,7 @@ function payload() {
   } catch {}
   put("cwd", ctx?.cwd);
   put("branch", s.branch);
-  if (msg.count) put("n", msg.count);
+  if (msg.changes) put("n", msg.changes);
   return p;
 }
 
@@ -304,9 +325,9 @@ async function writeDiagrams() {
   }
 }
 
-// `@messages`: messages listed, oldest first; how many were listed since omp started; and the start's reading of the
-// pane's earlier lists, which every write waits for.
-const msg = { list: [], count: 0, writing: undefined, again: false, ready: Promise.resolve() };
+// `@messages`: messages listed, oldest first; how many times the list changed since omp started; and the start's
+// reading of the pane's earlier lists, which every write waits for.
+const msg = { list: [], changes: 0, writing: undefined, again: false, ready: Promise.resolve() };
 
 /** How a message's first prose line starts on the terminal; undefined when it has none. */
 function head(text) {
@@ -359,7 +380,7 @@ function entriesOf(message) {
     if (block?.type !== "toolCall" || block.name !== "ask" || !Array.isArray(block.arguments?.questions)) continue;
     block.arguments.questions.forEach((q, n) => {
       const qh = head(q?.question);
-      if (qh) out.push({ i: id + (n === 0 ? "q" : `q${n + 1}`), t, h: qh });
+      if (qh) out.push({ i: id + (n === 0 ? "q" : `q${n + 1}`), t, h: qh, k: "a" });
     });
   }
   return out;
@@ -379,7 +400,7 @@ function showOption(option) {
 }
 
 /** A start, resume or switch lists the branch's messages. Ones the pane did not list before are read; ids no longer
- *  listed leave `@read`. */
+ *  listed leave `@read`; ones it listed keep their kind. Then the undecided are decided. */
 function seedMessages(ctx) {
   if (!tmux || s.closing) return;
   const seeded = new Map();
@@ -389,19 +410,22 @@ function seedMessages(ctx) {
     }
   } catch {}
   msg.list = [...seeded.values()];
-  msg.count += msg.list.length;
+  msg.changes += 1;
   msg.ready = Promise.all([showOption("@messages"), showOption("@read")]).then(([listed, read]) => {
     let before = [];
     try {
-      before = JSON.parse(listed)?.m?.map((e) => e?.i) ?? [];
+      before = JSON.parse(listed)?.m ?? [];
     } catch {}
-    const wasListed = new Set(before);
+    const kinds = new Map(before.filter((e) => KINDS.has(e?.k)).map((e) => [e.i, e.k]));
+    for (const e of msg.list) if (kinds.has(e.i)) e.k = kinds.get(e.i);
+    const wasListed = new Set(before.map((e) => e?.i));
     const wasRead = new Set(read.split(" "));
     const kept = msg.list.filter((e) => (wasListed.has(e.i) ? wasRead.has(e.i) : seeded.has(e.i))).map((e) => e.i);
     return run(["set-option", "-p", "-t", pane, "@read", kept.join(" ")]);
   });
   void writeMessages();
   if (msg.list.length) changed();
+  void decide();
 }
 
 /** Lists a message that just ended. */
@@ -410,7 +434,7 @@ function publishMessages(message) {
   const added = entriesOf(message).filter((e) => !msg.list.some((x) => x.i === e.i));
   if (added.length === 0) return;
   msg.list.push(...added);
-  msg.count += added.length;
+  msg.changes += 1;
   void writeMessages();
   changed();
 }
@@ -421,10 +445,10 @@ async function writeMessages() {
     msg.again = true;
     return;
   }
-  let json = ascii(JSON.stringify({ v: 1, m: msg.list }));
+  let json = ascii(JSON.stringify({ v: 2, m: msg.list }));
   while (json.length > MESSAGES_CAP && msg.list.length > 1) {
     msg.list.shift();
-    json = ascii(JSON.stringify({ v: 1, m: msg.list }));
+    json = ascii(JSON.stringify({ v: 2, m: msg.list }));
   }
   msg.writing = run(["set-option", "-p", "-t", pane, "@messages", json]);
   await msg.writing;
@@ -432,6 +456,113 @@ async function writeMessages() {
   if (msg.again) {
     msg.again = false;
     void writeMessages();
+  }
+}
+
+const KINDS = new Set(["a", "s", "h"]);
+// The decider: one round at a time; a round asked for while one runs follows it.
+const dec = { running: false, again: false };
+
+/** Decides, while the agent is not working, the kind of every undecided message, and again of every unread "a", from
+ *  the conversation; a turn's messages so wait for its stop and are never judged half done. The newest message, the
+ *  one the agent stopped on, is never "h". A failed round makes the undecided "s". */
+async function decide() {
+  if (!tmux || s.closing) return;
+  if (dec.running) {
+    dec.again = true;
+    return;
+  }
+  dec.running = true;
+  try {
+    await msg.ready;
+    const read = new Set((await showOption("@read")).split(" "));
+    const open = s.state === "working" ? [] : msg.list.filter((e) => e.k === undefined || (e.k === "a" && !read.has(e.i)));
+    if (open.length) {
+      const kinds = await ask(open.map((e) => e.i));
+      const newest = msg.list.at(-1)?.i;
+      let moved = false;
+      for (const e of open) {
+        let k = kinds?.get(e.i) ?? e.k ?? "s";
+        if (k === "h" && e.i === newest) k = "s";
+        if (k !== e.k) {
+          e.k = k;
+          moved = true;
+        }
+      }
+      if (moved && !s.closing) {
+        msg.changes += 1;
+        void writeMessages();
+        changed();
+      }
+    }
+  } catch {
+  } finally {
+    dec.running = false;
+    if (dec.again) {
+      dec.again = false;
+      void decide();
+    }
+  }
+}
+
+/** The branch as the decider reads it: [user] lines and [agent id] lines, oldest first. */
+function conversation() {
+  const items = [];
+  for (const entry of s.ctx?.sessionManager?.getBranch?.() ?? []) {
+    const m = entry?.type === "message" ? entry.message : undefined;
+    if (m?.role === "user" || (m?.role === "toolResult" && m.toolName === "ask")) {
+      const text = cut(textOf(m), DECIDE_TEXT_MAX);
+      if (text) items.push({ line: `[user] ${text}` });
+      continue;
+    }
+    const asks = (Array.isArray(m?.content) ? m.content : []).filter((b) => b?.type === "toolCall" && b.name === "ask");
+    const questions = asks.flatMap((b) => (Array.isArray(b.arguments?.questions) ? b.arguments.questions : []));
+    for (const e of entriesOf(m)) {
+      const q = /q(\d*)$/.exec(e.i);
+      const question = q ? questions[q[1] ? Number(q[1]) - 1 : 0] : undefined;
+      const text = question
+        ? [question.question, ...(Array.isArray(question.options) ? question.options.map((o) => o?.label) : [])].filter(Boolean).join(" / ")
+        : textOf(m);
+      items.push({ id: e.i, line: `[agent ${e.i}] ${cut(text, DECIDE_TEXT_MAX) ?? ""}` });
+    }
+  }
+  return items.slice(-DECIDE_ITEMS);
+}
+
+/** The decider's kinds for `ids`; ids too old for its window are "s". Undefined when no model answers. */
+async function ask(ids) {
+  const items = conversation();
+  const inWindow = new Set(items.map((x) => x.id).filter(Boolean));
+  const asked = ids.filter((id) => inWindow.has(id));
+  const kinds = new Map(ids.filter((id) => !inWindow.has(id)).map((id) => [id, "s"]));
+  if (asked.length === 0) return kinds;
+  const ctx = s.ctx;
+  let model;
+  for (const spec of DECIDER) {
+    try {
+      model = ctx?.models?.resolve?.(spec);
+    } catch {}
+    if (model) break;
+  }
+  if (!model) return undefined;
+  const abort = new AbortController();
+  const timer = later(() => abort.abort(), DECIDE_TIMEOUT_MS);
+  try {
+    const apiKey = await ctx.modelRegistry?.getApiKey?.(model);
+    const content = `${items.map((x) => x.line).join("\n\n")}\n\nDecide: ${asked.join(", ")}`;
+    const reply = await completeSimple(
+      model,
+      { systemPrompt: [DECIDE_PROMPT], messages: [{ role: "user", content, timestamp: Date.now() }] },
+      { apiKey, signal: abort.signal, maxTokens: 2_000, disableReasoning: true },
+    );
+    const text = textOf(reply);
+    const decided = JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1));
+    for (const id of asked) if (KINDS.has(decided?.[id])) kinds.set(id, decided[id]);
+    return kinds;
+  } catch {
+    return undefined;
+  } finally {
+    cancel(timer);
   }
 }
 
@@ -541,6 +672,7 @@ function settle() {
   s.q = s.opts = s.doing = undefined;
   refreshBranch();
   changed();
+  void decide();
   return true;
 }
 
@@ -561,6 +693,7 @@ function stopFor(why, q, opts) {
   s.q = q;
   s.opts = opts;
   changed();
+  void decide();
 }
 
 function resume() {

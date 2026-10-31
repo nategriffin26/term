@@ -103,10 +103,11 @@ final class MessageRailViewTests: XCTestCase {
   private final class Host {
     var commands: [String] = []
     var heads = ("First answer.", "The fix is in.")
+    var kinds = ("a", "a")
     func exec(_ command: String) -> Data? {
       commands.append(command)
       if command.contains("show-options -pqv") {
-        let list = #"{"v":1,"m":[{"i":"a","t":1792987200,"h":"\#(heads.0)"},{"i":"b","t":1792987260,"h":"\#(heads.1)"}]}"#
+        let list = #"{"v":2,"m":[{"i":"a","t":1792987200,"h":"\#(heads.0)","k":"\#(kinds.0)"},{"i":"b","t":1792987260,"h":"\#(heads.1)","k":"\#(kinds.1)"}]}"#
         return Data(["%1\t100\t19\t0\ton\t0\t", list, "", "30:\(heads.0)\n110:\(heads.1)"].joined(separator: "\n\u{1E}\n").utf8)
       }
       if command.contains("goto-line") { return Data("jumped 100 72\n".utf8) }
@@ -128,13 +129,14 @@ final class MessageRailViewTests: XCTestCase {
   }
 
   /// A 320 pt terminal (its band: the right 57.6 pt) on a 30 × 20 grid showing that pane, its rail drawn.
-  private func terminal(heads: (String, String) = ("First answer.", "The fix is in.")) async throws -> (TerminalView, Host) {
+  private func terminal(heads: (String, String) = ("First answer.", "The fix is in."), kinds: (String, String) = ("a", "a")) async throws -> (TerminalView, Host) {
     let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
     let window = UIWindow(windowScene: scene)
     window.frame = CGRect(x: 0, y: 0, width: 320, height: 480)
     let session = try XCTUnwrap(Session(localCols: 30, rows: 20))
     let host = Host()
     host.heads = heads
+    host.kinds = kinds
     session.rail = MessageRail(tmuxSession: "rail") { host.exec($0) }
     let view = TerminalView(session: session)
     let stub = Stub()
@@ -160,6 +162,13 @@ final class MessageRailViewTests: XCTestCase {
 
   private func y(_ view: TerminalView, of id: String) throws -> CGFloat {
     try XCTUnwrap(view.railView.groups.first { $0.ids.contains(id) }).y
+  }
+
+  // Bug: every unread message drew in the accent, so a screen of notes the user never needs to read looked urgent.
+  func testAMessageWorthAMarkButNothingToActOnDrawsReadWhileUnread() async throws {
+    let (view, host) = try await terminal(kinds: ("s", "a"))
+    XCTAssertEqual(view.railView.groups.map(\.kind), [.read, .unread])
+    XCTAssertEqual(host.reads, [])
   }
 
   // Bug: the rail's strip swallowing the Sessions double tap, or the band swallowing taps on the rail (the user's (a):

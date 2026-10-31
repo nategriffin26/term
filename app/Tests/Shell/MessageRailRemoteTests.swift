@@ -45,7 +45,7 @@ final class MessageRailRemoteTests: XCTestCase {
     sessionName = "rail-" + UUID().uuidString.prefix(8).lowercased()
     let script = #"i=0; while [ $i -lt 300 ]; do i=$((i+1)); case $i in 120) echo "  The fix is in, line 120";; 290) echo "Ready for review";; *) echo "filler $i";; esac; done; exec sleep 600"#
     _ = try await run("tmux new-session -d -s \(sessionName) -x 60 -y 20 \(Command.shellQuote("sh -c " + Command.shellQuote(script)))")
-    let list = #"{"v":1,"m":[{"i":"a","t":1792987200,"h":"The fix is in"},{"i":"b","t":1792987260,"h":"Ready for review"}]}"#
+    let list = #"{"v":2,"m":[{"i":"a","t":1792987200,"h":"The fix is in","k":"a"},{"i":"b","t":1792987260,"h":"Ready for review","k":"a"}]}"#
     for _ in 0..<40 {
       if try await run("tmux capture-pane -p -t '=\(sessionName):' | grep -c 'filler 299'") == "1" { break }
       try await Task.sleep(for: .milliseconds(50))
