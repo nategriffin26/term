@@ -434,18 +434,20 @@ final class DoubleTapTests: XCTestCase {
     return (sessions, keyboard)
   }
 
-  // Bug: the band on a phone, on the Duo's outer display or on its inner
-  // display turned sideways, where every tap must act at once; or missing on
-  // the inner display upright, where the menu's icons are out of reach.
-  func testOnlyTheInnerDisplayUprightHasTheBand() async throws {
+  // Bug: the band on a phone or on a Duo display turned sideways (the toolbar
+  // in the vertical bar), where every tap must act at once; or missing on the
+  // inner display upright, where the menu's icons are out of reach. The outer
+  // display upright needs the scene's vertical-bar edge, which this iOS 27.0
+  // simulator lacks: StatusBandDockTests covers it.
+  func testTheBandNeedsAnUprightDuoDisplayWithoutTheToolbar() async throws {
     let space = try await openSpace(split: false)
     let upright = CGSize(width: 600, height: 800), sideways = CGSize(width: 800, height: 600)
     let cases: [(String, regular: Bool, size: CGSize, bar: Bool, band: Bool)] = [
       ("inner display upright", true, upright, false, true),
       ("phone", false, upright, false, false),
       ("phone sideways", false, sideways, false, false),
-      ("outer display (vertical bar)", true, upright, true, false),
-      ("outer display, compact", false, upright, true, false),
+      ("toolbar in the vertical bar", true, upright, true, false),
+      ("outer display sideways (toolbar)", false, sideways, true, false),
       ("inner display sideways", true, sideways, true, false),
       ("inner display sideways, no bar yet", true, sideways, false, false),
     ]

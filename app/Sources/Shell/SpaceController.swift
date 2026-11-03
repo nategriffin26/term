@@ -127,7 +127,8 @@ final class SpaceController: UIViewController, UIGestureRecognizerDelegate, TabH
         self?.view.setNeedsLayout()
       })
     }
-    registerForTraitChanges([UITraitHorizontalSizeClass.self]) { (self: Self, _) in
+    registerForTraitChanges([UITraitHorizontalSizeClass.self, UITraitVerticalSizeClass.self]) { (self: Self, _) in
+      if #available(iOS 27.1, *) { self.setNeedsUpdateOfVerticalBarConfiguration() }
       self.view.setNeedsLayout()
     }
     settingsObserver = NotificationCenter.default.addObserver(
@@ -147,6 +148,12 @@ final class SpaceController: UIViewController, UIGestureRecognizerDelegate, TabH
     if !panel.isOpen { focusedTab?.view.becomeFirstResponder() }
   }
 
+  /// The Smart Keys bar lines up with this window's sides, not its own window's.
+  override func viewSafeAreaInsetsDidChange() {
+    super.viewSafeAreaInsetsDidChange()
+    keyboardAccessory.bar?.setNeedsLayout()
+  }
+
   isolated deinit {
     if let settingsObserver { NotificationCenter.default.removeObserver(settingsObserver) }
   }
@@ -156,6 +163,9 @@ final class SpaceController: UIViewController, UIGestureRecognizerDelegate, TabH
   }
 
   override var prefersHomeIndicatorAutoHidden: Bool { true }
+
+  @available(iOS 27.1, *)
+  override var preferredVerticalBarBehavior: UIVerticalBarBehavior { Self.verticalBarBehavior(for: traitCollection) }
 
   // MARK: - Layout
 
@@ -193,8 +203,8 @@ final class SpaceController: UIViewController, UIGestureRecognizerDelegate, TabH
     failureLabel.sizeToFit()
     failureLabel.center = CGPoint(x: safe.midX, y: safe.midY)
     panel.view.frame = view.bounds
-    // Only the inner display upright has the edge band; a tap held there is dropped when that ends.
-    if !innerDisplayUpright { for tab in tabs { tab.view.doubleTap.reset() } }
+    // Only the postures with the dock in the status band have the edge band; a tap held there is dropped when that ends.
+    if !dockInBand { for tab in tabs { tab.view.doubleTap.reset() } }
     recordPosture(fold: fold)
     layoutDock()
   }
@@ -597,9 +607,10 @@ final class SpaceController: UIViewController, UIGestureRecognizerDelegate, TabH
     openMenu(.settings)
   }
 
-  /// The inner display upright: a double tap at a terminal's right edge opens
-  /// Sessions, since the menu's icons are far up in the status band.
-  func terminalViewHasEdgeBand(_ view: TerminalView) -> Bool { innerDisplayUpright }
+  /// The dock in the status band (the Duo's displays upright): a double tap
+  /// at a terminal's right edge opens Sessions, since the menu's icons are
+  /// far up there.
+  func terminalViewHasEdgeBand(_ view: TerminalView) -> Bool { dockInBand }
 
   /// A double tap at a terminal's right edge opens Sessions, shrinking that
   /// pane's session; the keyboard stays as it is (if up, it moves to that
@@ -1112,18 +1123,33 @@ final class SpaceController: UIViewController, UIGestureRecognizerDelegate, TabH
 
   // MARK: - Dock placement (iPhone Duo)
 
-  /// The Duo's inner display upright: no vertical bar, so the menu's icons
-  /// sit in the status band, far from the thumb. The band above the safe area
-  /// is free left of the clock there; the vertical bar (outer display, inner
-  /// landscape) holds the toolbar instead.
-  static func innerDisplayUpright(regularWidth: Bool, bounds: CGRect, verticalBar: Bool) -> Bool {
-    regularWidth && bounds.height > bounds.width && !verticalBar
+  /// Term turns the vertical bar off on the Duo's outer display upright
+  /// (compact width, regular height): the status bar goes back across the top
+  /// and the terminal runs the full width under the dock in the status band.
+  /// Landscape, on either display, keeps the system's bar with the toolbar,
+  /// since width is plentiful there and rows under the keyboard are not; the
+  /// inner display upright has no bar anyway. A standard iPhone has no
+  /// vertical bar, so the choice changes nothing there. Full-screen
+  /// presentations take the same choice, so the status bar stays put under them.
+  @available(iOS 27.1, *)
+  static func verticalBarBehavior(for traits: UITraitCollection) -> UIVerticalBarBehavior {
+    traits.horizontalSizeClass == .compact && traits.verticalSizeClass == .regular ? .disabled : .automatic
   }
 
-  private var innerDisplayUpright: Bool {
-    Self.innerDisplayUpright(
+  /// The menu's icons sit in the status band, far from the thumb, on the Duo's
+  /// displays upright: the inner one (no vertical bar there) and the outer one
+  /// (`duo`: the scene has a vertical-bar edge, which Term turns off).
+  /// Landscape has the toolbar in the vertical bar instead.
+  static func dockInBand(regularWidth: Bool, bounds: CGRect, toolbar: Bool, duo: Bool) -> Bool {
+    !toolbar && bounds.height > bounds.width && (regularWidth || duo)
+  }
+
+  private var dockInBand: Bool {
+    var duo = false
+    if #available(iOS 27.1, *), let scene = view.window?.windowScene { duo = scene.traitCollection.verticalBarEdge != .unspecified }
+    return Self.dockInBand(
       regularWidth: traitCollection.horizontalSizeClass == .regular, bounds: view.bounds,
-      verticalBar: navigationController?.isToolbarHidden == false)
+      toolbar: navigationController?.isToolbarHidden == false, duo: duo)
   }
 
   /// What decides the edge band and the dock, as the diagnostic log shows it.
@@ -1133,46 +1159,49 @@ final class SpaceController: UIViewController, UIGestureRecognizerDelegate, TabH
     var barEdge: Int
     var toolbar: Bool
     var fold: Bool
-    var upright: Bool
+    var band: Bool
   }
 
   /// One line whenever the posture or any of its inputs changes.
   private func recordPosture(fold: CGRect?) {
     var edge = 0
-    if #available(iOS 27.1, *) { edge = traitCollection.verticalBarEdge.rawValue }
+    // The scene's edge: the system's choice, which stays when Term turns the bar off.
+    if #available(iOS 27.1, *) { edge = view.window?.windowScene?.traitCollection.verticalBarEdge.rawValue ?? 0 }
     let posture = Posture(
       regularWidth: traitCollection.horizontalSizeClass == .regular, size: view.bounds.size, barEdge: edge,
-      toolbar: navigationController?.isToolbarHidden == false, fold: fold != nil, upright: innerDisplayUpright)
+      toolbar: navigationController?.isToolbarHidden == false, fold: fold != nil, band: dockInBand)
     guard posture != loggedPosture else { return }
     loggedPosture = posture
     let edgeName = [0: "none", 1: "leading", 2: "trailing"][edge] ?? "\(edge)"
     DiagnosticLog.record(.scene, "posture",
-      "upright=\(posture.upright) regularWidth=\(posture.regularWidth) bounds=\(Int(posture.size.width))x\(Int(posture.size.height))"
+      "band=\(posture.band) regularWidth=\(posture.regularWidth) bounds=\(Int(posture.size.width))x\(Int(posture.size.height))"
       + " verticalBar=\(edgeName) toolbar=\(posture.toolbar) fold=\(posture.fold) panes=\(panes.count)"
       + " scene=\(sceneID.prefix(8))")
   }
 
-  /// The status bar reports itself 2 pt tall on the inner display, so the
-  /// band is the top safe-area inset, cut at the clock's occlusion region.
-  private var bandDockFrame: CGRect? {
-    guard innerDisplayUpright else { return nil }
-    let top = view.safeAreaInsets.top
-    let size = dock.intrinsicContentSize
-    guard top >= size.height else { return nil }
-    var right = view.bounds.maxX
-    if #available(iOS 27.1, *),
-       let clock = view.reservedRegions(kind: .occlusion).first(where: { $0.isActive && $0.frame.minY < top }) {
-      right = clock.frame.minX
-    }
-    let x = view.safeAreaInsets.left + 14
-    guard x + size.width <= right else { return nil }
-    // On the clock's line: 34 pt above the safe area on the Duo inner display (measured).
-    return CGRect(x: x, y: (top - 34 - size.height / 2).rounded(), width: size.width, height: size.height)
+  /// The dock's place in the status band (the top safe-area inset): on the
+  /// clock's line, 34 pt above the safe area on both Duo displays (measured),
+  /// from 14 pt inside the safe area to the first status item there
+  /// (`occlusions`: the clock and Wi-Fi, the outer display's camera). Its
+  /// icons narrow from 44 to 40 pt wide to fit `items`; nil when the band is
+  /// too short or too narrow for them.
+  static func bandDockFrame(bounds: CGRect, safe: UIEdgeInsets, occlusions: [CGRect], items: Int) -> CGRect? {
+    let height = MenuDock.itemSize.height
+    guard items > 0, safe.top >= height else { return nil }
+    let x = bounds.minX + safe.left + 14
+    let right = occlusions.filter { $0.minY < bounds.minY + safe.top && $0.maxX > x }.map(\.minX).min() ?? bounds.maxX
+    let itemWidth = min(MenuDock.itemSize.width, ((right - x) / CGFloat(items)).rounded(.down))
+    guard itemWidth >= MenuDock.minimumItemWidth else { return nil }
+    return CGRect(x: x, y: (bounds.minY + safe.top - 34 - height / 2).rounded(), width: itemWidth * CGFloat(items), height: height)
   }
 
   private func layoutDock() {
     toolbarBadge.follow()
-    let frame = bandDockFrame
+    var occlusions: [CGRect] = []
+    if #available(iOS 27.1, *) { occlusions = view.reservedRegions(kind: .occlusion).filter(\.isActive).map(\.frame) }
+    let frame = dockInBand
+      ? Self.bandDockFrame(bounds: view.bounds, safe: view.safeAreaInsets, occlusions: occlusions, items: MenuTab.allCases.count)
+      : nil
     dock.isHidden = frame == nil
     guard let frame else { return }
     dock.frame = frame

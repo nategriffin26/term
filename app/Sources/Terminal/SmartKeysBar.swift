@@ -178,8 +178,11 @@ final class SmartKeysBar: UIInputView, UIInputViewAudioFeedback {
     override func layoutSubviews() {
         super.layoutSubviews()
         let h = bounds.height
-        let capsule = bounds.inset(by: UIEdgeInsets(top: Self.capsuleInset.top, left: safeAreaInsets.left + Self.capsuleInset.left,
-                                                    bottom: Self.capsuleInset.bottom, right: safeAreaInsets.right + Self.capsuleInset.right))
+        // The terminal's window sets the sides: the keyboard's own window keeps
+        // the Duo's vertical-bar inset where Term turns that bar off (the outer display).
+        let sides = terminal?.window?.safeAreaInsets ?? safeAreaInsets
+        let capsule = bounds.inset(by: UIEdgeInsets(top: Self.capsuleInset.top, left: sides.left + Self.capsuleInset.left,
+                                                    bottom: Self.capsuleInset.bottom, right: sides.right + Self.capsuleInset.right))
         glass.frame = capsule
         // Keys keep the bar's full height as their target; the outer ones
         // start a little inside the capsule's rounded ends.

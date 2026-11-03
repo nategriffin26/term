@@ -57,6 +57,9 @@ final class DiagramViewer: UIViewController, UIScrollViewDelegate {
     return white < 0.5 ? .lightContent : .darkContent
   }
 
+  @available(iOS 27.1, *)
+  override var preferredVerticalBarBehavior: UIVerticalBarBehavior { SpaceController.verticalBarBehavior(for: traitCollection) }
+
   /// Takes the keyboard away from the terminal while it shows.
   override var canBecomeFirstResponder: Bool { true }
 

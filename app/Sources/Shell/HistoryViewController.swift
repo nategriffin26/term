@@ -46,6 +46,9 @@ final class HistoryViewController: UIViewController {
     AppSettings.shared.theme.isDark ? .lightContent : .darkContent
   }
 
+  @available(iOS 27.1, *)
+  override var preferredVerticalBarBehavior: UIVerticalBarBehavior { SpaceController.verticalBarBehavior(for: traitCollection) }
+
   override func viewDidLoad() {
     super.viewDidLoad()
     view.backgroundColor = AppSettings.shared.theme.backgroundColor

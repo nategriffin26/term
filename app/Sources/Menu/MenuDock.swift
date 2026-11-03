@@ -1,10 +1,10 @@
 import SwiftUI
 import UIKit
 
-/// The menu's tabs as icons in a free strip of the screen (the iPhone Duo
-/// inner display's status-bar band, left of the clock). Each icon opens the
-/// panel out of itself; while the panel is open the icons sit on a glass
-/// capsule and the open tab's icon is filled in the accent.
+/// The menu's tabs as icons in a free strip of the screen (the iPhone Duo's
+/// status band, left of the clock). Each icon opens the panel out of itself;
+/// while the panel is open the icons sit on a glass capsule and the open
+/// tab's icon is filled in the accent. The icons share the width it is given.
 @MainActor
 final class MenuDock: UIView {
   var onTap: ((MenuTab) -> Void)?
@@ -15,6 +15,8 @@ final class MenuDock: UIView {
   private var selected: MenuTab?
 
   static let itemSize = CGSize(width: Chrome.Size.target, height: Chrome.Size.target)
+  /// The narrowest an icon's target gets where the band is short of room (the outer display's).
+  static let minimumItemWidth: CGFloat = 40
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -37,15 +39,12 @@ final class MenuDock: UIView {
 
   required init?(coder: NSCoder) { fatalError("not used") }
 
-  override var intrinsicContentSize: CGSize {
-    CGSize(width: Self.itemSize.width * CGFloat(MenuTab.allCases.count), height: Self.itemSize.height)
-  }
-
   override func layoutSubviews() {
     super.layoutSubviews()
     glass.frame = bounds.insetBy(dx: 0, dy: (Chrome.Size.target - Chrome.Size.circle) / 2)
+    let width = bounds.width / CGFloat(MenuTab.allCases.count)
     for (i, tab) in MenuTab.allCases.enumerated() {
-      buttons[tab]?.frame = CGRect(origin: CGPoint(x: CGFloat(i) * Self.itemSize.width, y: 0), size: Self.itemSize)
+      buttons[tab]?.frame = CGRect(x: CGFloat(i) * width, y: 0, width: width, height: bounds.height)
     }
     for (tab, badge) in badges {
       guard let button = buttons[tab] else { continue }
