@@ -23,4 +23,8 @@ DEVELOPMENT_TEAM =
 TERM_RELAY_URL =
 TERM_DEVICE_ENTITLEMENTS =
 
+// Improve: the alias of the saved host that is the Mac running Dross core. Settings › Improve
+// and a two-finger hold send a note about the screen there; empty turns Improve off.
+TERM_IMPROVE_HOST = mac
+
 #include? "Local.xcconfig"

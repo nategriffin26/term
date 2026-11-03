@@ -65,6 +65,8 @@ final class MenuModel {
   private(set) var settingsGeneration = 0
   /// A Settings page to open on instead of the root, for this opening only.
   @ObservationIgnored var settingsStart: SettingsPage?
+  /// The Settings pages open, root first; Improve names the screen by the last.
+  @ObservationIgnored var settingsPath: [SettingsPage] = []
   /// Every tab but Files opens at its root page; Files resumes where he left it.
   var isOpen = false {
     didSet {

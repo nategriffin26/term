@@ -34,7 +34,7 @@ struct MenuContent: View {
     case .tmux: TmuxTab(model: model)
     case .files: FilesTab(model: model)
     case .screen: ScreenTab(session: model.screen)
-    case .settings: SettingsView(start: model.settingsStart).id(model.settingsGeneration).scrollContentBackground(.hidden)
+    case .settings: SettingsView(start: model.settingsStart, onPath: { model.settingsPath = $0 }).id(model.settingsGeneration).scrollContentBackground(.hidden)
     }
   }
 }

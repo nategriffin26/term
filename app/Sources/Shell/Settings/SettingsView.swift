@@ -39,9 +39,13 @@ struct SettingsView: View {
     let page: SettingsPage?
   }
 
+  private let onPath: ([SettingsPage]) -> Void
+
   /// `start` opens a page straight away (the mic key with no OpenRouter key opens Voice).
-  init(start: SettingsPage? = nil) {
+  /// `onPath` hears the open pages, on appearing and at every change.
+  init(start: SettingsPage? = nil, onPath: @escaping ([SettingsPage]) -> Void) {
     _path = State(initialValue: start.map { [$0] } ?? [])
+    self.onPath = onPath
   }
 
   var body: some View {
@@ -69,6 +73,7 @@ struct SettingsView: View {
       }
     }
     .environment(\.settingsNav, SettingsNav(push: push, pop: pop))
+    .onChange(of: path, initial: true) { _, path in onPath(path) }
   }
 
   private func push(_ page: SettingsPage) {
@@ -205,6 +210,17 @@ private struct SettingsRoot: View {
         PageRow(page: .voice, value: VoiceView.summary, monoValue: false) { IconLabel("Voice", symbol: "mic") }
       }
       ListSection {
+        if ImproveConfig.hostAlias != nil {
+          Button { ImproveTrigger.presentFromActiveWindow() } label: {
+            HStack(spacing: Chrome.Space.s) {
+              IconLabel("Improve", symbol: "wand.and.sparkles")
+              Spacer(minLength: Chrome.Space.s)
+            }
+            .listRowContent()
+          }
+          .buttonStyle(RowStyle())
+          .listRowInsets(EdgeInsets())
+        }
         PageRow(page: .about, value: AboutView.version) { IconLabel("About", symbol: "info.circle") }
       }
     }

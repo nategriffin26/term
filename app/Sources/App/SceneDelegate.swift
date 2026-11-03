@@ -7,6 +7,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
   var window: UIWindow?
   private var space: SpaceController?
   private var settingsObserver: NSObjectProtocol?
+  private var improve: ImproveTrigger?
 
   func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {
     guard let scene = scene as? UIWindowScene else { return }
@@ -22,6 +23,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     window.makeKeyAndVisible()
     self.window = window
     self.space = space
+    improve = ImproveTrigger(window: window)
 
     // `simctl launch … -testpage`: show the renderer's test page for screenshots.
     if ProcessInfo.processInfo.arguments.contains("-testpage") {

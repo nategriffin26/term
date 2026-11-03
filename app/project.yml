@@ -82,6 +82,8 @@ targets:
               - term
         # The push relay (Config/Signing.xcconfig, RelayClient.swift); empty when the build sets none.
         TermRelayURL: $(TERM_RELAY_URL)
+        # The saved host that is the Mac running Dross core, where Improve (ImproveSender.swift) posts from; empty turns Improve off.
+        TermImproveHost: $(TERM_IMPROVE_HOST)
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(TERM_BUNDLE_ID)
