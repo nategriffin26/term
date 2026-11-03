@@ -266,11 +266,16 @@ struct AboutView: View {
     return "\(short) (\(build))"
   }()
 
+  static let versionWithCommit: String = {
+    let commit = Bundle.main.infoDictionary?["TermBuildCommit"] as? String ?? "unknown"
+    return "\(version) \(commit)"
+  }()
+
   var body: some View {
     SettingsPageView(title: "About") {
       List {
         ListSection {
-          ValueRow("Version", Self.version)
+          ValueRow("Version", Self.versionWithCommit)
           ValueRow("Terminal Engine", "libghostty-vt cec8b92f")
           ValueRow("Font", "JetBrains Mono, Iosevka (Nerd Fonts)")
         }
