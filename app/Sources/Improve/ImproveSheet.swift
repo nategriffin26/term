@@ -16,8 +16,49 @@ final class ImproveSheetController: UIHostingController<ImproveSheet> {
 
   override func viewDidDisappear(_ animated: Bool) {
     super.viewDidDisappear(animated)
-    if isBeingDismissed { onDismiss?() }
+    if isBeingDismissed {
+      rootView.model.closed()
+      onDismiss?()
+    }
   }
+}
+
+/// The note's dictation: Term's voice strip as one row, wired as the Smart
+/// Keys bar wires it, with the sheet as where the text goes.
+final class ImproveVoiceRow: UIView {
+  private let strip = VoiceStripView()
+
+  init(model: ImproveModel) {
+    super.init(frame: .zero)
+    strip.onMic = { [weak model] in if let model { Dictation.shared.toggle(in: model) } }
+    strip.onRetry = { Dictation.shared.retry() }
+    strip.onOpenSettings = { [weak model] in model?.dictationNeedsSettings() }
+    strip.onDiscard = { Dictation.shared.discard() }
+    addSubview(strip)
+    NotificationCenter.default.addObserver(self, selector: #selector(voiceChanged), name: .voiceStateChanged, object: nil)
+    voiceChanged()
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("not used") }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    // The mic key is as wide as Smart Keys' esc: roomier where the window is wide.
+    strip.micWidth = (window?.bounds.width ?? bounds.width) >= 600 ? 46 : 40
+    strip.frame = bounds
+  }
+
+  @objc private func voiceChanged() {
+    strip.state = Dictation.shared.state
+    strip.note = Dictation.shared.note
+  }
+}
+
+private struct ImproveVoiceRowView: UIViewRepresentable {
+  let model: ImproveModel
+  func makeUIView(context: Context) -> ImproveVoiceRow { ImproveVoiceRow(model: model) }
+  func updateUIView(_ view: ImproveVoiceRow, context: Context) {}
 }
 
 /// The screen as it was, a note, optional photos; Send in the toolbar.
@@ -49,7 +90,9 @@ struct ImproveSheet: View {
             }
           }
           .disabled(sending)
-        Text(failure ?? " ")
+        ImproveVoiceRowView(model: model)
+          .frame(height: SmartKeysBar.height)
+        Text(failure ?? model.voiceNotice ?? " ")
           .font(Chrome.font(.secondary))
           .foregroundStyle(Chrome.bad)
           .lineLimit(1)
@@ -85,6 +128,13 @@ struct ImproveSheet: View {
     }
     .onChange(of: model.phase) { _, phase in
       if phase == .sent { close() }
+    }
+    .sheet(isPresented: $model.showsVoiceSettings) {
+      // Settings › Voice alone: its back button returns to the note.
+      VoiceView()
+        .environment(\.settingsNav, SettingsNav(push: { _ in }, pop: { [model] in model.showsVoiceSettings = false }))
+        .presentationBackground(Chrome.raised)
+        .preferredColorScheme(Chrome.colorScheme)
     }
   }
 

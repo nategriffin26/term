@@ -2,7 +2,8 @@ import Observation
 import PhotosUI
 import SwiftUI
 
-/// The sheet's state: the note, the extra photos, and where sending is.
+/// The sheet's state: the note, the extra photos, where sending is, and
+/// dictation into the note.
 @MainActor @Observable
 final class ImproveModel {
   enum Phase: Equatable {
@@ -18,6 +19,15 @@ final class ImproveModel {
   private(set) var photos: [Photo] = []
   private(set) var phase = Phase.editing
   @ObservationIgnored private let host: String
+  /// What dictation last had to say (the microphone refused, the key
+  /// rejected), shown for 8 seconds as the terminal shows it.
+  private(set) var voiceNotice: String?
+  @ObservationIgnored private var noticeTimer: Task<Void, Never>?
+  /// Settings › Voice over the sheet: there is no OpenRouter key yet, or the strip's failure is fixed there.
+  var showsVoiceSettings = false
+  /// This sheet as a dictation destination; no other sheet's or terminal's matches it.
+  @ObservationIgnored private let dictationID = UUID()
+  @ObservationIgnored private var isOpen = true
 
   struct Photo: Identifiable {
     let id = UUID()
@@ -76,4 +86,40 @@ final class ImproveModel {
 
   /// Photos are kept at a size a phone screen shows sharply, not at the camera's.
   private static let photoBox = CGSize(width: 1600, height: 1600)
+}
+
+extension ImproveModel: DictationTarget {
+  /// This sheet while it is open: text said into it types here, held while
+  /// the note is being sent (it types if sending fails); once the sheet is
+  /// gone, or the note sent, text still on its way goes to the clipboard.
+  var dictationDestination: DictationDestination? {
+    guard isOpen, phase != .sent else { return nil }
+    return DictationDestination(host: dictationID, tmuxSession: nil, connection: self, acceptsInput: phase != .sending)
+  }
+
+  /// Added at the end of the note, a space first when it continues a word.
+  func typeDictation(_ text: String) {
+    guard !text.isEmpty else { return }
+    note += DictatedText.typed(text, continuing: note.last.map { !$0.isWhitespace } ?? false)
+  }
+
+  func dictationNotice(_ text: String) {
+    voiceNotice = text
+    noticeTimer?.cancel()
+    noticeTimer = Task { [weak self] in
+      try? await Task.sleep(for: .seconds(8))
+      guard !Task.isCancelled else { return }
+      self?.voiceNotice = nil
+    }
+  }
+
+  func dictationNeedsSettings() {
+    showsVoiceSettings = true
+  }
+
+  /// The sheet is gone: listening into it stops.
+  func closed() {
+    isOpen = false
+    Dictation.shared.targetLostFocus(self)
+  }
 }

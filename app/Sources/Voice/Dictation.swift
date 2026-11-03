@@ -7,7 +7,7 @@ extension Notification.Name {
   static let voiceStateChanged = Notification.Name("VoiceStateChanged")
 }
 
-/// Where dictated text goes: the terminal the microphone was turned on in.
+/// Where dictated text goes: the terminal or Improve sheet the microphone was turned on in.
 @MainActor
 protocol DictationTarget: AnyObject {
   /// Where input typed here goes now; nil at the local prompt.

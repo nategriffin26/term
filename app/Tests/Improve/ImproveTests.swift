@@ -125,3 +125,84 @@ final class ImproveIdentityTests: XCTestCase {
     XCTAssertEqual(ImproveIdentity.screen(in: window).name, "menu.settings")
   }
 }
+
+/// The Improve sheet as a dictation target, through Term's own engine with a fake service.
+@MainActor
+final class ImproveDictationTests: XCTestCase {
+  /// Answers each part with its audio's bytes as text.
+  private struct Echo: Transcriber {
+    func prewarm() {}
+    func transcribe(_ audio: URL, words: [String],
+                    waiting: @escaping @Sendable () -> Void) async throws(TranscriptionFailure) -> Transcript {
+      let data = (try? Data(contentsOf: audio)) ?? Data()
+      return Transcript(text: String(decoding: data, as: UTF8.self), model: "test", bytes: data.count, milliseconds: 0,
+                        status: 200, provider: nil)
+    }
+  }
+
+  private let pasteboard = UIPasteboard.withUniqueName()
+
+  private func sheet() -> ImproveModel {
+    ImproveModel(screenshot: UIImage(), screen: ImproveScreen(name: "terminal"), host: "mac")
+  }
+
+  private func dictation() -> Dictation {
+    let directory = FileManager.default.temporaryDirectory.appending(path: "spool-\(UUID().uuidString)")
+    try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+    return Dictation(transcriber: { Echo() }, spool: SpeechSpool(directory: directory), pasteboard: pasteboard)
+  }
+
+  private func say(_ text: String, into dictation: Dictation, for sheet: ImproveModel) {
+    dictation.send(Data(text.utf8), for: dictation.reserve(parts: 1, for: sheet)[0])
+  }
+
+  private func until(_ what: String, _ done: () -> Bool) async {
+    let end = Date().addingTimeInterval(5)
+    while !done(), Date() < end { try? await Task.sleep(for: .milliseconds(20)) }
+    XCTAssertTrue(done(), what)
+  }
+
+  /// Catches text said into one Improve sheet typed into another, or into a
+  /// terminal: each sheet is a destination of its own.
+  func testEachSheetAdmitsOnlyItself() throws {
+    let first = sheet(), second = sheet()
+    let said = try XCTUnwrap(first.dictationDestination)
+    XCTAssertTrue(said.admits(first.dictationDestination))
+    XCTAssertFalse(said.admits(second.dictationDestination))
+    XCTAssertFalse(said.admits(DictationDestination(host: UUID(), tmuxSession: nil, connection: first)))
+  }
+
+  /// Catches text arriving after the sheet closed typed into its gone note
+  /// (SwiftUI may still hold the model): it goes to the clipboard.
+  func testTextAfterTheSheetClosedIsCopied() async {
+    let dictation = dictation()
+    let improve = sheet()
+    let id = dictation.reserve(parts: 1, for: improve)[0]
+    improve.closed()
+    dictation.send(Data("make the tabs bigger".utf8), for: id)
+    await until("copied") { pasteboard.string == "make the tabs bigger" }
+    XCTAssertEqual(improve.note, "")
+    XCTAssertEqual(dictation.note, .copied)
+  }
+
+  /// Catches dictated words run into the note's last word, or a stray space
+  /// at the start of a line or before closing punctuation.
+  func testDictationJoinsTheNote() async {
+    let dictation = dictation()
+    let cases: [(note: String, said: String, joined: String)] = [
+      ("", "Make the tabs bigger", "Make the tabs bigger"),
+      ("Make the tabs", "bigger", "Make the tabs bigger"),
+      ("Make the tabs ", "bigger", "Make the tabs bigger"),
+      ("First\n", "second", "First\nsecond"),
+      ("Bigger tabs", ", please", "Bigger tabs, please"),
+    ]
+    for (note, said, joined) in cases {
+      let improve = sheet()
+      improve.note = note
+      say(said, into: dictation, for: improve)
+      await until(joined) { improve.note == joined }
+    }
+    XCTAssertNil(pasteboard.string)
+  }
+}

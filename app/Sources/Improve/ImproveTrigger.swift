@@ -9,6 +9,16 @@ enum ImproveWindow {
     return top
   }
 
+  /// Whether an Improve sheet is open, under whatever it presents (Settings › Voice) included.
+  static func isImproving(in window: UIWindow) -> Bool {
+    var controller = window.rootViewController
+    while let c = controller {
+      if c is ImproveSheetController { return true }
+      controller = c.presentedViewController
+    }
+    return false
+  }
+
   static func space(in window: UIWindow) -> SpaceController? {
     (window.rootViewController as? UINavigationController)?.viewControllers.first as? SpaceController
   }
@@ -74,8 +84,8 @@ final class ImproveTrigger: NSObject, UIGestureRecognizerDelegate {
 
   /// Captures the window first, so the screenshot is the screen as it was, then opens the sheet.
   static func present(in window: UIWindow, source: String) {
-    guard let alias = ImproveConfig.hostAlias,
-          let top = ImproveWindow.topController(in: window), !(top is ImproveSheetController) else { return }
+    guard let alias = ImproveConfig.hostAlias, !ImproveWindow.isImproving(in: window),
+          let top = ImproveWindow.topController(in: window) else { return }
     let screenshot = ImproveCapture.image(of: window)
     let screen = ImproveIdentity.screen(in: window)
     let terminal = ImproveWindow.space(in: window)?.focusedTab?.view
