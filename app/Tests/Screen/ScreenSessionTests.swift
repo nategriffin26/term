@@ -14,6 +14,7 @@ final class ScreenSessionTests: XCTestCase {
     case key(UInt16, down: Bool)
     case modifiers(ScreenWire.Modifiers)
     case text(String)
+    case systemKey(ScreenWire.SystemKey, down: Bool)
   }
 
   @MainActor
@@ -34,6 +35,7 @@ final class ScreenSessionTests: XCTestCase {
       case .key(let code, let down): .key(code, down: down)
       case .modifiers(let held): .modifiers(held)
       case .text(let text): .text(text)
+      case .systemKey(let key, let down): .systemKey(key, down: down)
       }
       sent.append(entry)
     }
@@ -251,6 +253,21 @@ final class ScreenSessionTests: XCTestCase {
     XCTAssertFalse(host.sent.contains(.modifiers(.command)))
   }
 
+  // Bug: a ⌘ latched or a drag held in fold mode staying down on the Mac
+  // after the Duo opens flat, while the Screen tab still shows it.
+  func testHeldInputIsReleasedWhenFoldModeComesOrGoes() {
+    welcome()
+    session.setFold(true)
+    session.tapModifier(.command)
+    session.tapModifier(.command)  // twice: locked, so letting the drag go doesn't release it
+    session.pressButton(.left, at: CGPoint(x: 100, y: 100))
+    session.setFold(false)
+    XCTAssertNil(session.heldButton)
+    XCTAssertTrue(host.sent.contains(.button(.left, down: false, x: 100, y: 100)), "the drag ends")
+    XCTAssertEqual(host.sent.last, .modifiers([]))
+    XCTAssertEqual(session.modifiers.held, [])
+  }
+
   // MARK: Pointer
 
   // Bug: every touch update sent as its own message, a backlog the Mac
@@ -340,6 +357,69 @@ final class ScreenSessionTests: XCTestCase {
     XCTAssertTrue(CGRect(x: 3456, y: 0, width: 3440, height: 1440).contains(CGPoint(x: x, y: y)))
     session.showDisplay(nil)
     XCTAssertEqual(session.shownDisplays.map(\.frame), [Self.framebuffer.frame])
+  }
+
+  // Bug: fold mode opening on whatever the Screen tab last showed (All, or
+  // the ultrawide) instead of the Mac's built-in display.
+  func testFoldModeOpensOnTheBuiltInDisplay() {
+    welcome()
+    session.showDisplay(Self.external.id)
+    session.setFold(true)
+    XCTAssertEqual(session.shownDisplays.map(\.id), [Self.builtIn.id])
+    XCTAssertEqual(host.watched.last, [Self.builtIn.id], "the host streams the built-in display alone")
+  }
+
+  // Bug: the built-in display taken to be the main one, so fold mode opens
+  // on an external display that holds the menu bar.
+  func testFoldModeFindsTheBuiltInDisplayByItsNameNotByTheMenuBar() {
+    var builtIn = Self.builtIn, external = Self.external
+    builtIn.isMain = false
+    external.isMain = true
+    host.onEvent(.welcome(ScreenWire.Welcome(name: "Mac", displays: [external, builtIn], locked: false,
+                                            access: .init(screen: true, input: true), pointer: .init(x: 864, y: 558))))
+    session.setFold(true)
+    XCTAssertEqual(session.shownDisplays.map(\.id), [Self.builtIn.id])
+  }
+
+  // Bug: a display picked in fold mode changing the Screen tab's choice, or
+  // still showing the next time fold mode opens; or the pointer left on the
+  // display that no longer shows.
+  func testADisplayPickedInFoldModeStaysInFoldModeThisTime() {
+    welcome()
+    session.setFold(true)
+    session.showDisplay(Self.external.id)
+    XCTAssertEqual(session.shownDisplays.map(\.id), [Self.external.id])
+    XCTAssertTrue(Self.external.frame.cg.contains(session.pointer), "the pointer moves onto it")
+    session.setFold(false)
+    XCTAssertEqual(session.shownDisplays.map(\.id), [Self.builtIn.id, Self.external.id], "the Screen tab still shows All")
+    XCTAssertEqual(host.watched.last, [Self.builtIn.id, Self.external.id])
+    session.setFold(true)
+    XCTAssertEqual(session.shownDisplays.map(\.id), [Self.builtIn.id], "the next fold opens on the built-in display")
+  }
+
+  // Bug: pinching out past Fit in fold mode kept one display showing, so the
+  // other could not be reached; or picking one from the overview kept them all.
+  func testFoldModesOverviewShowsEveryDisplayAndPickingOneShowsItAlone() {
+    welcome()
+    session.setFold(true)
+    session.showFoldOverview()
+    XCTAssertEqual(session.shownDisplays.map(\.id), [Self.builtIn.id, Self.external.id])
+    XCTAssertEqual(host.watched.last, [Self.builtIn.id, Self.external.id], "the host streams them all")
+    session.showDisplay(Self.external.id)
+    XCTAssertEqual(session.shownDisplays.map(\.id), [Self.external.id])
+    XCTAssertEqual(host.watched.last, [Self.external.id])
+  }
+
+  // Bug: Fn let go while Delete repeated left Forward Delete held down on the
+  // Mac: the key went up as plain Delete.
+  func testAKeyGoesUpAsTheKeyItWentDownAs() {
+    welcome()
+    session.hardwareModifier(.function, down: true)
+    session.keyDown(MacKey.delete)
+    session.hardwareModifier(.function, down: false)
+    session.keyUp(MacKey.delete)
+    let keys = host.sent.compactMap { sent -> UInt16? in if case .key(let code, _) = sent { code } else { nil } }
+    XCTAssertEqual(keys, [MacKey.withFunction(MacKey.delete), MacKey.withFunction(MacKey.delete)])
   }
 
   // Bug: Screen Sharing starting with its pointer drawn at the framebuffer's

@@ -82,6 +82,9 @@ final class ScreenVNCEngine: ScreenEngine {
         client.key(keysym, down: true)
         client.key(keysym, down: false)
       }
+    case .systemKey:
+      // RFB has no media or brightness keys: the function row needs Term Screen Host.
+      break
     }
   }
 

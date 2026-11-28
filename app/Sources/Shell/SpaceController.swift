@@ -15,6 +15,10 @@ final class SpaceController: UIViewController, UIGestureRecognizerDelegate, TabH
   private var foldActive = false
   /// The posture last written to the diagnostic log.
   private var loggedPosture: Posture?
+  /// The hinge's last reported angle, 180 flat; it sets when fold mode comes up.
+  private var hingeDegrees: Double?
+  private var foldPosture = FoldPosture()
+  private lazy var foldMode = FoldMode(space: self)
   private let divider = UIView()
   private let failureLabel = UILabel()
   private var drag: Drag?
@@ -122,9 +126,12 @@ final class SpaceController: UIViewController, UIGestureRecognizerDelegate, TabH
       registerForTraitChanges(UITraitCollection.systemTraitsAffectingVerticalBarEdge) { (self: Self, _) in
         self.updateBars()
       }
-      // Hinge motion only invalidates layout; the fold region decides it.
-      view.addInteraction(UIHingeInteraction { [weak self] _, _ in
-        self?.view.setNeedsLayout()
+      // Hinge motion invalidates layout, which the fold region decides; its angle moves fold mode's edges.
+      view.addInteraction(UIHingeInteraction { [weak self] _, update in
+        guard let self else { return }
+        hingeDegrees = update.hinge.flatMap { $0.status == .unknown ? nil : Double($0.angle) * 180 / .pi }
+        updateFoldMode()
+        view.setNeedsLayout()
       })
     }
     registerForTraitChanges([UITraitHorizontalSizeClass.self, UITraitVerticalSizeClass.self]) { (self: Self, _) in
@@ -185,6 +192,7 @@ final class SpaceController: UIViewController, UIGestureRecognizerDelegate, TabH
       layout = next
       foldActive = fold != nil
     }
+    updateFoldMode()
 
     let frames = layout.panes
     reconcilePanes(count: frames.count)
@@ -1177,6 +1185,26 @@ final class SpaceController: UIViewController, UIGestureRecognizerDelegate, TabH
       "band=\(posture.band) regularWidth=\(posture.regularWidth) bounds=\(Int(posture.size.width))x\(Int(posture.size.height))"
       + " verticalBar=\(edgeName) toolbar=\(posture.toolbar) fold=\(posture.fold) panes=\(panes.count)"
       + " scene=\(sceneID.prefix(8))")
+  }
+
+  /// Fold mode follows the posture: up once the Duo folds like a laptop, until its close button or the Duo shuts.
+  private func updateFoldMode() {
+    let tabletop = if case .tabletop = layout { true } else { false }
+    let was = foldPosture.isUp
+    foldPosture.update(tabletop: tabletop, hingeDegrees: hingeDegrees,
+                       innerDisplay: traitCollection.horizontalSizeClass == .regular)
+    guard foldPosture.isUp != was else { return }
+    DiagnosticLog.record(.scene, "fold-mode", "\(foldPosture.isUp ? "up" : "down") tabletop=\(tabletop)"
+      + " hinge=\(hingeDegrees.map { String(format: "%.0f", $0) } ?? "none") scene=\(sceneID.prefix(8))")
+    foldMode.setShown(foldPosture.isUp)
+  }
+
+  /// Fold mode's close button: Term again until the Duo opens and folds again.
+  func closeFoldMode() {
+    guard foldPosture.isUp else { return }
+    foldPosture.close()
+    DiagnosticLog.record(.scene, "fold-mode", "closed scene=\(sceneID.prefix(8))")
+    foldMode.setShown(false)
   }
 
   /// The dock's place in the status band (the top safe-area inset): on the

@@ -1,3 +1,4 @@
+import AppKit
 import ApplicationServices
 import ScreenProtocol
 
@@ -7,6 +8,7 @@ final class Input {
     private(set) var modifiers: ScreenWire.Modifiers = []
     private var buttons: [ScreenWire.MouseButton] = []
     private var keys = Set<UInt16>()
+    private var systemKeys = Set<ScreenWire.SystemKey>()
     private(set) var lastPoint: CGPoint?
     private(set) var lastMoveTime = -Double.infinity
 
@@ -107,6 +109,35 @@ final class Input {
         post(event)
     }
 
+    /// NX_KEYTYPE_* from IOKit's hidsystem/ev_keymap.h.
+    static func nxKeyType(_ key: ScreenWire.SystemKey) -> Int {
+        switch key {
+        case .volumeUp: 0
+        case .volumeDown: 1
+        case .brightnessUp: 2
+        case .brightnessDown: 3
+        case .mute: 7
+        case .playPause: 16
+        case .next: 17
+        case .previous: 18
+        }
+    }
+
+    /// The system-defined event's data1: the NX key type above the key state (0xA down, 0xB up).
+    static func systemKeyData(_ message: ScreenWire.SystemKeyEvent) -> Int {
+        (nxKeyType(message.key) << 16) | ((message.down ? 0xa : 0xb) << 8)
+    }
+
+    func systemKey(_ message: ScreenWire.SystemKeyEvent) {
+        if message.down { systemKeys.insert(message.key) } else { systemKeys.remove(message.key) }
+        guard let event = NSEvent.otherEvent(
+            with: .systemDefined, location: .zero,
+            modifierFlags: NSEvent.ModifierFlags(rawValue: message.down ? 0xa00 : 0xb00),
+            timestamp: 0, windowNumber: 0, context: nil, subtype: 8,
+            data1: Self.systemKeyData(message), data2: -1)?.cgEvent else { return }
+        post(event)
+    }
+
     static func unicodeChunks(_ text: String, consume: (UnsafeBufferPointer<UInt16>) -> Void) {
         withUnsafeTemporaryAllocation(of: UInt16.self, capacity: 20) { buffer in
             var count = 0
@@ -135,6 +166,7 @@ final class Input {
 
     func release() {
         for code in keys { key(.init(code: code, down: false)) }
+        for held in systemKeys { systemKey(.init(key: held, down: false)) }
         let point = CGEvent(source: nil)?.location ?? lastPoint ?? .zero
         for held in buttons { button(.init(button: held, down: false, x: point.x, y: point.y, clicks: 1)) }
         setModifiers([])

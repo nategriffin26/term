@@ -5,6 +5,8 @@ import UIKit
 /// The Screen's surface: the Mac's displays where the viewport puts them,
 /// the pointer, the held-button indicator, every gesture of Screens'
 /// interaction model (spec §2–§3), the hidden key input and the toolbar.
+/// In fold mode it is the picture above the fold alone: touches act where
+/// they land, and the keys and trackpad below the fold do the rest.
 @MainActor
 final class ScreenView: UIView, UIGestureRecognizerDelegate, ScreenSurface {
   /// The spec's [inferred] values.
@@ -25,12 +27,20 @@ final class ScreenView: UIView, UIGestureRecognizerDelegate, ScreenSurface {
     static let barInset: CGFloat = 8
     /// Taller than a hardware keyboard's shortcut bar, shorter than any software keyboard.
     static let softKeyboardHeight: CGFloat = 120
+    /// Fold mode: a pinch let go this far below Fit shows every display to pick from.
+    static let overviewZoom: CGFloat = 0.9
   }
 
+  /// Where the surface lives: the Screen tab, or fold mode's upper half.
+  enum Role { case tab, fold }
+
   let session: ScreenSession
+  let role: Role
   let input = ScreenKeyInput()
   private lazy var toolbar = ScreenToolbar(session: session, input: input)
   private lazy var displayPicker = ScreenDisplayPicker(session: session)
+  /// Fold mode's Fit pill and map of the picture.
+  private lazy var foldControls = FoldFitControls()
   private let stage = CALayer()
   private var placeholders: [UInt32: CALayer] = [:]
   private var videos: [UInt32: CALayer] = [:]
@@ -66,8 +76,9 @@ final class ScreenView: UIView, UIGestureRecognizerDelegate, ScreenSurface {
   private let edgePan = UIPanGestureRecognizer()
   private let holds = (1...3).map { _ in UILongPressGestureRecognizer() }
 
-  init(session: ScreenSession) {
+  init(session: ScreenSession, role: Role = .tab) {
     self.session = session
+    self.role = role
     super.init(frame: .zero)
     clipsToBounds = true
     isMultipleTouchEnabled = true
@@ -84,8 +95,13 @@ final class ScreenView: UIView, UIGestureRecognizerDelegate, ScreenSurface {
     input.session = session
     input.frame = CGRect(x: 0, y: 0, width: 1, height: 1)
     addSubview(input)
-    addSubview(toolbar)
-    addSubview(displayPicker)
+    if role == .tab {
+      addSubview(toolbar)
+      addSubview(displayPicker)
+    } else {
+      foldControls.onFit = { [weak self] in self?.fitAnimated() }
+      addSubview(foldControls)
+    }
     toolbar.onEdgeSwipe = { [weak self] edges in self?.jump(to: edges) }
 
     keyboardSpacer.isHidden = true
@@ -101,7 +117,7 @@ final class ScreenView: UIView, UIGestureRecognizerDelegate, ScreenSurface {
     ])
 
     installGestures()
-    session.surface = self
+    if isCurrent { session.surface = self }
     registerForTraitChanges([AppThemeTrait.self]) { (self: Self, _) in
       self.backgroundColor = Chrome.UI.bg
       self.stylePlaceholders()
@@ -119,6 +135,7 @@ final class ScreenView: UIView, UIGestureRecognizerDelegate, ScreenSurface {
     fullscreen.addTarget(self, action: #selector(toggleFullscreen(_:)))
     fullscreen.numberOfTouchesRequired = 2
     fullscreen.numberOfTapsRequired = 2
+    fullscreen.isEnabled = role == .tab
     secondary.require(toFail: fullscreen)
     middle.addTarget(self, action: #selector(middleClick(_:)))
     middle.numberOfTouchesRequired = 3
@@ -153,6 +170,8 @@ final class ScreenView: UIView, UIGestureRecognizerDelegate, ScreenSurface {
 
   override func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
     guard session.drivable, !isOnToolbar(g) else { return false }
+    // Fold mode's overview only picks a display.
+    if role == .fold, session.foldOverview { return g === tap }
     if g === edgePan { return edges(for: edgePan) != nil }
     return true
   }
@@ -168,11 +187,16 @@ final class ScreenView: UIView, UIGestureRecognizerDelegate, ScreenSurface {
     super.touchesBegan(touches, with: event)
   }
 
-  private var trackpad: Bool { session.settings.cursorMode == .trackpad }
+  /// Trackpad Mode moves the pointer by the finger's travel; fold mode's picture is always touched directly.
+  private var trackpad: Bool { role == .tab && session.settings.cursorMode == .trackpad }
 
   @objc private func tapped(_ g: UITapGestureRecognizer) {
     stopMomentum()
     let location = g.location(in: self), now = CACurrentMediaTime()
+    if role == .fold, session.foldOverview {
+      pickDisplay(at: location)
+      return
+    }
     let again = now - lastTap.time < Tune.clickInterval
       && (trackpad || hypot(location.x - lastTap.stage.x, location.y - lastTap.stage.y) < Tune.clickDistance)
     let count = again ? min(lastTap.count + 1, 3) : 1
@@ -266,12 +290,44 @@ final class ScreenView: UIView, UIGestureRecognizerDelegate, ScreenSurface {
       placeLayers()
     default:
       guard twoFinger == .pinch, var viewport = session.viewport else { return }
+      // Fold mode: pinched out well past Fit, every display shows to pick one.
+      if role == .fold, viewport.zoom < Tune.overviewZoom, !session.foldOverview, session.hostDisplays.count > 1 {
+        session.showFoldOverview()
+        setNeedsLayout()
+        Haptics.selection()
+        return
+      }
       // Below Fit springs back to Fit, centred; anywhere else the picture stays where the fingers left it.
       let springs = viewport.zoom < 1
       viewport.endPinch()
       session.viewport = viewport
       placeLayers(animated: springs)
     }
+  }
+
+  /// Fold mode's overview: the display under the finger shows alone, the pointer where the finger was.
+  private func pickDisplay(at location: CGPoint) {
+    let mac = macPoint(location)
+    let frames = session.hostDisplays.map { ($0.id, $0.frame.cg) }
+    guard let picked = frames.min(by: { a, b in distance(mac, a.1) < distance(mac, b.1) }) else { return }
+    session.movePointer(to: ScreenArrangement.clamp(mac, to: [picked.1]))
+    session.showDisplay(picked.0)
+    setNeedsLayout()
+    Haptics.selection()
+  }
+
+  private func distance(_ p: CGPoint, _ r: CGRect) -> CGFloat {
+    hypot(max(r.minX - p.x, 0, p.x - r.maxX), max(r.minY - p.y, 0, p.y - r.maxY))
+  }
+
+  /// Fold mode's Fit pill and map: back to Fit, the pointer kept in view.
+  private func fitAnimated() {
+    guard var viewport = session.viewport else { return }
+    viewport.fitNow()
+    viewport.follow(session.pointer, margin: Tune.followMargin)
+    session.viewport = viewport
+    placeLayers(animated: true)
+    Haptics.selection()
   }
 
   @objc private func held(_ g: UILongPressGestureRecognizer) {
@@ -499,6 +555,8 @@ final class ScreenView: UIView, UIGestureRecognizerDelegate, ScreenSurface {
     super.updateProperties()
     _ = session.displays
     _ = session.settings.display
+    _ = session.displayChoice
+    if window != nil, isCurrent { session.surface = self }
     let hidden = session.fullscreen || !session.drivable
     displayPicker.update()
     if toolbar.isHidden != hidden {
@@ -510,11 +568,17 @@ final class ScreenView: UIView, UIGestureRecognizerDelegate, ScreenSurface {
     setNeedsLayout()
   }
 
+  /// The session shows in this surface's place: fold mode's while fold mode
+  /// is up, the Screen tab's otherwise. Only it draws the picture and takes keys.
+  private var isCurrent: Bool { (role == .fold) == session.inFold }
+
   /// The key input holds focus while the software keyboard is asked for, or
-  /// while a hardware keyboard is attached and the Screen shows (its keys are the Mac's).
+  /// while a hardware keyboard is attached and the Screen shows (its keys
+  /// are the Mac's). Fold mode brings its own keys, so only a hardware
+  /// keyboard's go through here.
   private func updateKeyboard() {
-    let usable = session.isShown && session.drivable && window != nil
-    let wanted = usable && (session.keyboardUp || GCKeyboard.coalesced != nil)
+    let usable = session.isShown && session.drivable && window != nil && isCurrent
+    let wanted = usable && ((role == .tab && session.keyboardUp) || GCKeyboard.coalesced != nil)
     if wanted, !input.isFirstResponder { input.becomeFirstResponder() }
     if !wanted, input.isFirstResponder { input.resignFirstResponder() }
   }
@@ -522,12 +586,16 @@ final class ScreenView: UIView, UIGestureRecognizerDelegate, ScreenSurface {
   override func didMoveToWindow() {
     super.didMoveToWindow()
     if window == nil, input.isFirstResponder { input.resignFirstResponder() }
+    if window != nil, isCurrent { session.surface = self }
     setNeedsUpdateProperties()
   }
 
   override func layoutSubviews() {
     super.layoutSubviews()
     stage.frame = bounds
+    if role == .fold { foldControls.frame = bounds }
+    // The picture and its viewport belong to the surface on show; the other waits until it is again.
+    guard isCurrent else { return }
     let keyboardTop = min(bounds.maxY, keyboardSpacer.frame.maxY)
     // The panel itself shrinks above the keyboard, so the stage's size can't
     // tell; the keyboard's height can (a hardware keyboard's bar stays short).
@@ -538,7 +606,7 @@ final class ScreenView: UIView, UIGestureRecognizerDelegate, ScreenSurface {
     toolbar.vertical = landscape
     let bar = ScreenToolbar.thickness, inset = Tune.barInset
     let rows: CGFloat = session.openRow == nil ? 1 : 2
-    let toolbarShown = !toolbar.isHidden
+    let toolbarShown = role == .tab && !toolbar.isHidden
 
     // Fit: the stage at rest (as if the keyboard were down) less the toolbar's own band.
     var fit = CGRect(origin: .zero, size: CGSize(width: bounds.width, height: max(bounds.height, keyboardShows ? restingSize.height : 0)))
@@ -577,7 +645,8 @@ final class ScreenView: UIView, UIGestureRecognizerDelegate, ScreenSurface {
       animated = !shownIDs.isEmpty && session.viewport == nil
       shownIDs = ids
       let shown = session.shownDisplays.map { (frame: $0.frame.cg, pixelWidth: $0.pixelWidth) }
-      session.viewport = shown.isEmpty ? nil : ScreenViewport(displays: shown, fit: fit, visible: visible)
+      session.viewport = shown.isEmpty ? nil : ScreenViewport(displays: shown, fit: fit, visible: visible,
+                                                             fillsWideHeight: role == .fold && !session.foldOverview)
       if var viewport = session.viewport {
         viewport.follow(session.pointer, margin: Tune.followMargin)
         session.viewport = viewport
@@ -604,7 +673,8 @@ final class ScreenView: UIView, UIGestureRecognizerDelegate, ScreenSurface {
         placeholders[display.id] = placeholder
         stage.addSublayer(placeholder)
       }
-      if let video = session.layer(for: display.id), videos[display.id] !== video {
+      // Another surface may have taken the video since (the Screen tab's and fold mode's share it).
+      if let video = session.layer(for: display.id), videos[display.id] !== video || video.superlayer !== stage {
         videos[display.id]?.removeFromSuperlayer()
         videos[display.id] = video
         stage.addSublayer(video)
@@ -652,6 +722,7 @@ final class ScreenView: UIView, UIGestureRecognizerDelegate, ScreenSurface {
     }
     CATransaction.commit()
     placeCursor()
+    if role == .fold { foldControls.update(viewport: viewport, displays: session.shownDisplays.map(\.frame.cg)) }
   }
 
   /// The Mac's pointer at the pointer's place, at the picture's own scale.

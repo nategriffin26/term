@@ -70,7 +70,7 @@ targets:
         NSCameraUsageDescription: Term uploads photos and videos you take to your computer.
         NSMicrophoneUsageDescription: When you dictate, Term sends your voice to OpenRouter with your own key and types the text into the terminal. Videos you take also record sound.
         NSPhotoLibraryAddUsageDescription: Term saves diagrams you share to your photo library.
-        NSFaceIDUsageDescription: Term confirms it's you before typing your saved Mac password.
+        NSFaceIDUsageDescription: Term confirms it's you before typing your saved Mac password or unlocking, locking or darkening your Mac.
         # Export compliance: SSH and mosh use only standard, published cryptography, built from this
         # public MIT source, so no export documentation is needed (EAR 734.3(b)(3), 742.15(b)).
         # France still needs a declaration: leave it out of the storefronts until one is filed.

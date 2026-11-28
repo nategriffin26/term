@@ -1,9 +1,10 @@
 import SwiftUI
 
 /// The menu's Screen tab: the remembered Mac's screen, or with none
-/// remembered the pick page of saved hosts.
+/// remembered the pick page of saved hosts. Fold mode shows it above the fold.
 struct ScreenTab: View {
   let session: ScreenSession
+  var role = ScreenView.Role.tab
   @State private var password = ""
 
   var body: some View {
@@ -12,7 +13,7 @@ struct ScreenTab: View {
         ScreenHostPicker { session.choose($0) }
       } else {
         ZStack {
-          ScreenViewHost(session: session)
+          ScreenViewHost(session: session, role: role)
           ScreenStateView(session: session)
         }
       }
@@ -34,8 +35,9 @@ struct ScreenTab: View {
 
 private struct ScreenViewHost: UIViewRepresentable {
   let session: ScreenSession
+  let role: ScreenView.Role
 
-  func makeUIView(context: Context) -> ScreenView { ScreenView(session: session) }
+  func makeUIView(context: Context) -> ScreenView { ScreenView(session: session, role: role) }
   func updateUIView(_ view: ScreenView, context: Context) {}
 }
 
@@ -69,9 +71,15 @@ private struct ScreenHostPicker: View {
 /// action that fixes it.
 private struct ScreenStateView: View {
   let session: ScreenSession
+  private let unlock = MacUnlock.shared
   @State private var copied = false
+  /// Why the last Unlock failed; it goes after a few seconds, like the host's notices.
+  @State private var unlockNotice: String?
 
   private var mac: String { session.macName.isEmpty ? session.host?.alias ?? "the Mac" : session.macName }
+
+  /// The Mac is locked and Term is enrolled with its unlock helper.
+  private var offersUnlock: Bool { session.locked && unlock.isEnrolled }
 
   var body: some View {
     ZStack {
@@ -96,7 +104,7 @@ private struct ScreenStateView: View {
             commandChip("scripts/install-screen-host.sh")
             if case .failed(let reason) = session.sharing { detail(reason) }
           } actions: {
-            passwordButton
+            passwordButton()
             Button("Try Again") { session.reconnect() }.buttonStyle(CapsuleButtonStyle(kind: .standard))
             hostsButton
           }
@@ -125,16 +133,29 @@ private struct ScreenStateView: View {
         }
       }
       VStack(spacing: Chrome.Space.s) {
-        if let grants = missingGrants { banner("Allow Term Screen Host in \(grants)") }
-        if let notice = session.notice { banner(notice).transition(.opacity) }
+        // Screen Sharing shows the lock screen with no message over it: Unlock sits above the banners.
+        if session.phase == .live, session.sharing == .live, offersUnlock { unlockButton }
+        Group {
+          if let grants = missingGrants { banner("Allow Term Screen Host in \(grants)") }
+          if let notice = session.notice { banner(notice).transition(.opacity) }
+          if let unlockNotice { banner(unlockNotice).transition(.opacity) }
+        }
+        .allowsHitTesting(false)
       }
       .padding(Chrome.Space.m)
       .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-      .allowsHitTesting(false)
     }
     .animation(Chrome.fade, value: session.phase)
     .animation(Chrome.fade, value: session.notice)
     .animation(Chrome.fade, value: session.sharing)
+    .animation(Chrome.fade, value: unlockNotice)
+    .task(id: unlockNotice) {
+      guard unlockNotice != nil else { return }
+      do {
+        try await Task.sleep(for: .seconds(4))
+        unlockNotice = nil
+      } catch {}
+    }
   }
 
   /// Over Screen Sharing's picture while the host lacks its grants: what to approve in System Settings.
@@ -155,23 +176,48 @@ private struct ScreenStateView: View {
       message {
         ProgressView().tint(Chrome.muted)
         Text(text).font(Chrome.font(.body, .medium)).foregroundStyle(Chrome.fg2)
-      } actions: { EmptyView() }
+      } actions: {
+        if offersUnlock { unlockButton }
+      }
     case .needsPassword:
-      message { title(text) } actions: { passwordButton }
+      message { title(text) } actions: {
+        if offersUnlock { unlockButton }
+        passwordButton(offersUnlock ? .standard : .prominent)
+      }
     case .failed(let reason):
       message {
         title(text)
         detail(reason)
       } actions: {
+        if offersUnlock { unlockButton }
         Button("Try Again") { session.startSharing() }.buttonStyle(CapsuleButtonStyle(kind: .standard))
-        passwordButton
+        passwordButton(offersUnlock ? .standard : .prominent)
       }
     }
   }
 
-  private var passwordButton: some View {
+  private func passwordButton(_ kind: CapsuleButtonStyle.Kind = .prominent) -> some View {
     Button("Sign In") { session.passwordPrompt = .signIn }
-      .buttonStyle(CapsuleButtonStyle(kind: .prominent))
+      .buttonStyle(CapsuleButtonStyle(kind: kind))
+  }
+
+  /// Unlocks through mac-remote-unlock after Face ID; the host's unlock news then clears the lock.
+  private var unlockButton: some View {
+    Button {
+      unlockNotice = nil
+      Task { unlockNotice = await unlock.wake() }
+    } label: {
+      HStack(spacing: Chrome.Space.s) {
+        if unlock.busy {
+          ProgressView().controlSize(.small).tint(Chrome.onAccent)
+        } else {
+          Image(systemName: "faceid").font(Chrome.symbol(.inline))
+        }
+        Text("Unlock")
+      }
+    }
+    .buttonStyle(CapsuleButtonStyle(kind: .prominent))
+    .disabled(unlock.busy)
   }
 
   private func message<Body: View, Actions: View>(@ViewBuilder _ body: () -> Body, @ViewBuilder actions: () -> Actions) -> some View {

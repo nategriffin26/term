@@ -6,7 +6,7 @@ enum SettingsPage: Hashable {
   case keys, key(Keychain.Key), generateKey, importKey
   case appearance, themes, fontFamily
   case keyboard, voice, about
-  case notifications
+  case notifications, macUnlock
 }
 
 /// How a page opens the next one or goes back.
@@ -20,6 +20,8 @@ extension EnvironmentValues {
                                        pop: { assertionFailure("outside SettingsView") })
   /// False while a page is covered by the one pushed over it.
   @Entry var settingsPageIsTop = true
+  /// The hostname of the Mac the window's Screen tab shows, if any: Mac Unlock starts from it.
+  @Entry var screenHostname: String?
 }
 
 /// Settings, shown in the menu panel: `config` at the prompt, ⌘, or the menu.
@@ -122,6 +124,7 @@ struct SettingsView: View {
     case .keyboard: KeyboardSettingsView()
     case .voice: VoiceView()
     case .notifications: NotificationsView()
+    case .macUnlock: MacUnlockView()
     case .about: AboutView()
     }
   }
@@ -200,6 +203,9 @@ private struct SettingsRoot: View {
         PageRow(page: .keys) { IconLabel("Keys", symbol: "key") }
         PageRow(page: .notifications, value: NotificationsView.summary, monoValue: false) {
           IconLabel("Notifications", symbol: "bell")
+        }
+        PageRow(page: .macUnlock, value: MacUnlock.shared.isEnrolled ? "On" : "Off", monoValue: false) {
+          IconLabel("Mac Unlock", symbol: "lock.open")
         }
       }
       ListSection {

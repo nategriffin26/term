@@ -18,7 +18,7 @@ import Foundation
 /// Everything on the wire, namespaced so the app's module keeps its own names.
 public enum ScreenWire {
   /// Bumped on any incompatible change; the host closes a client whose hello differs.
-  public static let version = 2
+  public static let version = 3
   /// The host's socket, under the Mac user's home directory (mode 0600 in a 0700 directory).
   public static let socketPath = "~/.term/screen.sock"
   /// The largest frame either side accepts; a clipboard image is the biggest.
@@ -38,6 +38,7 @@ public enum Kind: UInt8, Sendable {
   case key = 0x13        // KeyEvent
   case modifiers = 0x14  // ModifierState
   case text = 0x15       // TextInput
+  case systemKey = 0x16  // SystemKeyEvent
   case setClipboard = 0x20 // Clipboard: becomes the Mac's clipboard
 
   // Mac -> phone
@@ -182,6 +183,19 @@ public struct KeyEvent: Codable, Equatable, Sendable {
   public var code: UInt16
   public var down: Bool
   public init(code: UInt16, down: Bool) { self.code = code; self.down = down }
+}
+
+/// A key of a MacBook's function row, which macOS posts as a system-defined
+/// event rather than a virtual key code: brightness, volume, mute and media
+/// transport. The modifiers ModifierState holds do not apply to it.
+public enum SystemKey: String, Codable, Sendable {
+  case brightnessUp, brightnessDown, volumeUp, volumeDown, mute, playPause, next, previous
+}
+
+public struct SystemKeyEvent: Codable, Equatable, Sendable {
+  public var key: SystemKey
+  public var down: Bool
+  public init(key: SystemKey, down: Bool) { self.key = key; self.down = down }
 }
 
 public struct Modifiers: OptionSet, Codable, Hashable, Sendable {

@@ -95,6 +95,7 @@ enum Chrome {
     static var fg2: UIColor { tone(\.fg2) }
     static var muted: UIColor { tone(\.muted) }
     static var faint: UIColor { tone(\.faint) }
+    static var fill: UIColor { tone(\.fill) }
     static var fill2: UIColor { tone(\.fill2) }
     static var fill3: UIColor { tone(\.fill3) }
     static var line: UIColor { tone(\.line) }

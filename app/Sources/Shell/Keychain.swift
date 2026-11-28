@@ -1,7 +1,8 @@
 import Foundation
+import LocalAuthentication
 import Security
 
-/// SSH private keys, host passwords, Mac passwords, the OpenRouter key and push secrets.
+/// SSH private keys, host passwords, Mac passwords, the OpenRouter key, push secrets and the Mac unlock token.
 /// Keys are generic-password items whose account is the key name; the public
 /// line rides along in kSecAttrGeneric so listing keys never reads secret data.
 enum Keychain {
@@ -24,6 +25,8 @@ enum Keychain {
   private static let openRouterService = AppIdentity.bundleID + ".openrouter"
   /// The Mac account password per host: Screen Sharing's sign-in and Type User Password.
   private static let macPasswordService = AppIdentity.bundleID + ".mac-password"
+  /// The token mac-remote-unlock issued Term (MacUnlock), behind Face ID.
+  private static let macUnlockService = AppIdentity.bundleID + ".mac-unlock"
 
   static func keys() -> [Key] {
     let query: [CFString: Any] = [
@@ -118,6 +121,47 @@ enum Keychain {
       kSecAttrAccessible: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
     ]
     SecItemAdd(attrs as CFDictionary, nil)
+  }
+
+  /// The Mac unlock token after Face ID, asking with `reason`. Blocks until
+  /// Face ID answers: never on the main thread.
+  static func macUnlockToken(reason: String) -> MacUnlock.TokenRead {
+    let context = LAContext()
+    context.localizedReason = reason
+    let query: [CFString: Any] = [
+      kSecClass: kSecClassGenericPassword,
+      kSecAttrService: macUnlockService,
+      kSecAttrAccount: "token",
+      kSecReturnData: true,
+      kSecMatchLimit: kSecMatchLimitOne,
+      kSecUseAuthenticationContext: context,
+    ]
+    var result: CFTypeRef?
+    switch SecItemCopyMatching(query as CFDictionary, &result) {
+    case errSecSuccess:
+      guard let data = result as? Data, let token = String(data: data, encoding: .utf8) else { return .missing }
+      return .token(token)
+    case errSecItemNotFound: return .missing
+    default: return .denied
+    }
+  }
+
+  /// Readable only after Face ID on this device, and gone once Face ID's
+  /// enrolled faces change. nil removes it. False when the Keychain refused it.
+  @discardableResult
+  static func setMacUnlockToken(_ token: String?) -> Bool {
+    delete(service: macUnlockService, account: "token")
+    guard let token else { return true }
+    guard let access = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+                                                       .biometryCurrentSet, nil) else { return false }
+    let attrs: [CFString: Any] = [
+      kSecClass: kSecClassGenericPassword,
+      kSecAttrService: macUnlockService,
+      kSecAttrAccount: "token",
+      kSecValueData: Data(token.utf8),
+      kSecAttrAccessControl: access,
+    ]
+    return SecItemAdd(attrs as CFDictionary, nil) == errSecSuccess
   }
 
   /// Push notifications' secrets (PushPairings): one JSON item per account

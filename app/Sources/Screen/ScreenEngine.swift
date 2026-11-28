@@ -26,6 +26,8 @@ enum ScreenInput {
   case key(UInt16, down: Bool)
   case modifiers(ScreenWire.Modifiers)
   case text(String)
+  /// A function-row key: brightness, volume, media.
+  case systemKey(ScreenWire.SystemKey, down: Bool)
 }
 
 /// What an engine reports, on the main actor.
@@ -92,6 +94,7 @@ final class ScreenHostEngine: ScreenEngine {
     case .key(let code, let down): write(.key, ScreenWire.KeyEvent(code: code, down: down))
     case .modifiers(let held): write(.modifiers, ScreenWire.ModifierState(held: held))
     case .text(let text): write(.text, ScreenWire.TextInput(text: text))
+    case .systemKey(let key, let down): write(.systemKey, ScreenWire.SystemKeyEvent(key: key, down: down))
     }
   }
 

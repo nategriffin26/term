@@ -57,7 +57,7 @@ final class ScreenDisplayPicker: UIView {
 
   /// "Built-in" for the Mac's own screen ("Built-in Retina Display"), else the name System Settings gives it.
   private static func shortName(_ display: ScreenWire.Display) -> String {
-    display.name.hasPrefix("Built-in") ? "Built-in" : display.name
+    display.isBuiltIn ? "Built-in" : display.name
   }
 
   /// The Mac's displays in their real arrangement and proportions, fitted

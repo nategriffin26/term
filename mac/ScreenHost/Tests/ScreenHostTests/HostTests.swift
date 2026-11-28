@@ -109,6 +109,52 @@ final class HostTests: XCTestCase {
         XCTAssertEqual(events.last?.flags, [])
     }
 
+    // Bug: a function-row key sent as a virtual key code does nothing on the
+    // Mac; it must reach the host as a system-defined event with the NX key
+    // type (volume up 0 ... previous 18) and the right down (0xA) or up (0xB) state.
+    func testSystemKeyFrameDecodesToNXKeyTypeAndState() throws {
+        let expected: [(ScreenWire.SystemKey, Int)] = [
+            (.volumeUp, 0), (.volumeDown, 1), (.brightnessUp, 2), (.brightnessDown, 3),
+            (.mute, 7), (.playPause, 16), (.next, 17), (.previous, 18),
+        ]
+        for (key, nx) in expected {
+            for down in [true, false] {
+                var reader = ScreenWire.FrameReader()
+                reader.append(try ScreenWire.frame(.systemKey, json: ScreenWire.SystemKeyEvent(key: key, down: down)))
+                let (kind, payload) = try XCTUnwrap(try reader.next())
+                XCTAssertEqual(kind, .systemKey)
+                XCTAssertEqual(kind.rawValue, 0x16)
+                let message = try ScreenWire.decode(ScreenWire.SystemKeyEvent.self, from: payload)
+                XCTAssertEqual(message, .init(key: key, down: down))
+                XCTAssertEqual(Input.nxKeyType(message.key), nx)
+                let data = Input.systemKeyData(message)
+                XCTAssertEqual(data >> 16, nx)
+                XCTAssertEqual((data >> 8) & 0xff, down ? 0xa : 0xb)
+
+                var events: [CGEvent] = []
+                Input { events.append($0) }.systemKey(message)
+                XCTAssertEqual(events.count, 1)
+                let posted = try XCTUnwrap(events.first.flatMap(NSEvent.init(cgEvent:)))
+                XCTAssertEqual(posted.type, .systemDefined)
+                XCTAssertEqual(posted.subtype.rawValue, 8)
+                XCTAssertEqual(posted.data1, data)
+            }
+        }
+        XCTAssertEqual(ScreenWire.version, 3)
+    }
+
+    // Bug: a volume or media key held down when the phone disconnected never
+    // went up on the Mac.
+    func testReleaseLetsGoOfAHeldSystemKey() {
+        var events: [CGEvent] = []
+        let input = Input { events.append($0) }
+        input.systemKey(.init(key: .volumeUp, down: true))
+        events = []
+        input.release()
+        let ups = events.compactMap(NSEvent.init(cgEvent:)).filter { $0.type == .systemDefined && ($0.data1 >> 8) & 0xff == 0xb }
+        XCTAssertEqual(ups.map { $0.data1 >> 16 }, [Input.nxKeyType(.volumeUp)])
+    }
+
     func testUnicodeChunkBoundaryNeverSplitsSurrogatePair() {
         for prefix in [18, 19, 20, 21] {
             let text = String(repeating: "a", count: prefix) + "😀é日本" + String(repeating: "b", count: 23)

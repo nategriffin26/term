@@ -121,13 +121,14 @@ final class Host {
         case .setClipboard:
             // On this queue, so a ⌘V right behind it pastes the new content.
             clipboard.set(try ScreenWire.decode(ScreenWire.Clipboard.self, from: data))
-        case .pointer, .button, .scroll, .key, .modifiers, .text:
+        case .pointer, .button, .scroll, .key, .modifiers, .text, .systemKey:
             guard access.input else { client?.send(.failure, ScreenWire.Failure(message: "Allow Term Screen Host in System Settings > Privacy & Security > Accessibility.")); return }
             switch kind {
             case .pointer: input.move(try ScreenWire.decode(ScreenWire.Point.self, from: data))
             case .button: input.button(try ScreenWire.decode(ScreenWire.ButtonEvent.self, from: data))
             case .scroll: input.scroll(try ScreenWire.decode(ScreenWire.ScrollEvent.self, from: data))
             case .key: input.key(try ScreenWire.decode(ScreenWire.KeyEvent.self, from: data))
+            case .systemKey: input.systemKey(try ScreenWire.decode(ScreenWire.SystemKeyEvent.self, from: data))
             case .modifiers: input.setModifiers(try ScreenWire.decode(ScreenWire.ModifierState.self, from: data).held)
             case .text: input.text(try ScreenWire.decode(ScreenWire.TextInput.self, from: data).text)
             default: break

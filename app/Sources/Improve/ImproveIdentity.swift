@@ -57,6 +57,7 @@ extension SettingsPage {
     case .voice: "voice"
     case .about: "about"
     case .notifications: "notifications"
+    case .macUnlock: "macUnlock"
     }
   }
 }

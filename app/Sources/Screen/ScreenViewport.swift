@@ -20,31 +20,46 @@ struct ScreenViewport: Equatable {
   /// A pinch put the picture where it is: it stays there, past its edges if
   /// the user left it so, until a pinch below Fit lets go and brings Fit back.
   private(set) var placed = false
+  /// Fit fills the stage's height when the region is far wider than the
+  /// stage (an ultrawide in fold mode's short half), sliding sideways with
+  /// the pointer, instead of shrinking to a strip; narrower regions show whole.
+  private(set) var fillsWideHeight = false
 
   /// Zoom a pinch may reach below Fit before it lets go and springs back.
   static let rubberZoom: CGFloat = 0.8
   /// How much of a placed picture stays inside the visible area per axis, so it can't be lost.
   static let keptVisible: CGFloat = 96
+  /// A region this much wider than the stage (in aspect) fills its height when `fillsWideHeight`.
+  static let wideAspect: CGFloat = 1.25
 
-  init(region: CGRect, fit: CGRect, visible: CGRect, maxScale: CGFloat) {
+  init(region: CGRect, fit: CGRect, visible: CGRect, maxScale: CGFloat, fillsWideHeight: Bool = false) {
     self.region = region
     self.fit = fit
     self.visible = visible
     self.maxScale = maxScale
+    self.fillsWideHeight = fillsWideHeight
     origin = clamped(.zero)
   }
 
   /// `displays` are the shown displays' frames in Mac points with their pixel widths.
-  init(displays: [(frame: CGRect, pixelWidth: Int)], fit: CGRect, visible: CGRect) {
+  init(displays: [(frame: CGRect, pixelWidth: Int)], fit: CGRect, visible: CGRect, fillsWideHeight: Bool = false) {
     let region = displays.map(\.frame).reduce(CGRect.null) { $0.union($1) }
     let density = displays.map { CGFloat($0.pixelWidth) / max($0.frame.width, 1) }.max() ?? 1
     self.init(region: region.isNull ? CGRect(x: 0, y: 0, width: 1, height: 1) : region,
-              fit: fit, visible: visible, maxScale: 2 * density)
+              fit: fit, visible: visible, maxScale: 2 * density, fillsWideHeight: fillsWideHeight)
   }
 
   var fitScale: CGFloat {
     guard region.width > 0, region.height > 0, fit.width > 0, fit.height > 0 else { return 1 }
-    return min(fit.width / region.width, fit.height / region.height)
+    let whole = min(fit.width / region.width, fit.height / region.height)
+    guard fillsWideHeight, region.width / region.height > fit.width / fit.height * Self.wideAspect else { return whole }
+    return fit.height / region.height
+  }
+
+  /// All of the region shows at once: nothing to slide to.
+  var showsWhole: Bool {
+    let drawn = stage(region)
+    return drawn.width <= visible.width + 0.5 && drawn.height <= visible.height + 0.5
   }
 
   /// Stage points per Mac point.

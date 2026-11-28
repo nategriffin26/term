@@ -280,13 +280,34 @@ final class ScreenToolbar: UIView {
       UIAction(title: "Type User Password", image: UIImage(systemName: "key.radiowaves.forward")) { [weak self] _ in
         self?.session.typePassword(withReturn: true)
       },
-      UIMenu(options: .displayInline, children: [
-        UIAction(title: "Disconnect", image: UIImage(systemName: "xmark"), attributes: .destructive) { [weak self] _ in
-          self?.session.disconnect()
-        },
-      ]),
     ]
+    if MacUnlock.shared.isEnrolled {
+      elements.append(UIMenu(options: .displayInline, children: [
+        UIAction(title: "Turn Off Display", image: UIImage(systemName: "display")) { [weak self] _ in
+          self?.onMac("Couldn't turn off the display") { await MacUnlock.shared.screenOff() }
+        },
+        UIAction(title: "Lock Mac", image: UIImage(systemName: "lock")) { [weak self] _ in
+          self?.onMac("Couldn't lock the Mac") { await MacUnlock.shared.lock() }
+        },
+      ]))
+    }
+    elements.append(UIMenu(options: .displayInline, children: [
+      UIAction(title: "Disconnect", image: UIImage(systemName: "xmark"), attributes: .destructive) { [weak self] _ in
+        self?.session.disconnect()
+      },
+    ]))
     return elements
+  }
+
+  /// Runs a mac-remote-unlock action (Face ID first); its failure, if any, in an alert titled `failed`.
+  private func onMac(_ failed: String, _ action: @escaping @MainActor () async -> String?) {
+    Task { [weak self] in
+      guard let reason = await action(), var top = self?.window?.rootViewController else { return }
+      while let presented = top.presentedViewController { top = presented }
+      let alert = UIAlertController(title: failed, message: reason, preferredStyle: .alert)
+      alert.addAction(UIAlertAction(title: "OK", style: .default))
+      top.present(alert, animated: true)
+    }
   }
 
   /// The host's picture quality: Adaptive follows the connection; the

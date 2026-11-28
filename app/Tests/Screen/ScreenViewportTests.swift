@@ -205,4 +205,20 @@ final class ScreenViewportTests: XCTestCase {
     XCTAssertEqual(ScreenArrangement.edgePoint([.top, .right], on: external.frame), CGPoint(x: 5167, y: -687))
     XCTAssertEqual(ScreenArrangement.edgePoint(.left, on: external.frame), CGPoint(x: 1728, y: 33))
   }
+
+  // Bug: an ultrawide display shrunk to a thin strip in fold mode's short
+  // half instead of filling its height, or the built-in display cut off.
+  func testFoldModeFillsTheHalfsHeightWithAnUltrawideButShowsTheBuiltInWhole() {
+    let half = CGRect(x: 0, y: 0, width: 653, height: 439)
+    var wide = ScreenViewport(displays: [external], fit: half, visible: half, fillsWideHeight: true)
+    XCTAssertEqual(wide.stage(external.frame).height, 439, accuracy: 0.01)
+    let nearRightEdge = CGPoint(x: 5100, y: 33)
+    wide.follow(nearRightEdge)
+    XCTAssertTrue(half.contains(wide.stage(nearRightEdge)), "it slides sideways to keep the pointer in view")
+
+    let laptop = ScreenViewport(displays: [builtIn], fit: half, visible: half, fillsWideHeight: true)
+    let drawn = laptop.stage(builtIn.frame)
+    XCTAssertEqual(drawn.width, 653, accuracy: 0.01)
+    XCTAssertTrue(half.insetBy(dx: -0.5, dy: -0.5).contains(drawn), "the built-in display shows whole")
+  }
 }

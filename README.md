@@ -19,7 +19,8 @@ Term takes [Blink Shell](https://blink.sh) as its model and rebuilds it on [Ghos
 - **Reconnect in place.** Term remembers tmux sessions entered from a shell as well as those opened from its tmux tab. Mosh reconnects automatically when contact is lost; Reconnect also works on SSH. Both attach to the same session, never recreating a missing session empty.
 - **Links from other apps.** `term://attach?host=<alias>&session=<name>` opens tmux session `name` on the saved host with that alias: the tab already attached to it comes forward, otherwise a new tab attaches (`tmux new -A`).
 - **Files on the host**, over SFTP: git status in the listing, search, upload and download, a code editor with syntax highlighting, and viewers for Markdown, images, PDF and video. Saves check that nobody changed the file on the host first.
-- **Your Mac's screen**, the way [Screens](https://edovia.com/screens) does it: a Screen tab streams each of the Mac's displays as hardware video through a small app on the Mac. Drag anywhere to move the pointer, tap to click, two fingers to scroll with momentum, pinch to zoom while moving the picture anywhere (even past its edges, above the keyboard), press and hold to drag; Screens' toolbar with its modifier keys, arrows and edit keys. Both displays show in their arrangement, and the strip above the picture shows just one in one tap. The picture's quality adapts to the connection, or you pick it. The clipboard follows both ways, text and images. When the Mac is locked, Term signs in to its Screen Sharing so you can unlock it.
+- **Your Mac's screen**, the way [Screens](https://edovia.com/screens) does it: a Screen tab streams each of the Mac's displays as hardware video through a small app on the Mac. Drag anywhere to move the pointer, tap to click, two fingers to scroll with momentum, pinch to zoom while moving the picture anywhere (even past its edges, above the keyboard), press and hold to drag; Screens' toolbar with its modifier keys, arrows and edit keys. Both displays show in their arrangement, and the strip above the picture shows just one in one tap. The picture's quality adapts to the connection, or you pick it. The clipboard follows both ways, text and images. When the Mac is locked, Term signs in to its Screen Sharing so you can unlock it; with Settings › Mac Unlock set up, Unlock does it after Face ID, and the toolbar's Actions menu also locks the Mac or turns its display off.
+- **Fold mode.** Fold the iPhone Duo like a laptop and Term becomes a small MacBook for the Screen tab's Mac: its built-in display above the fold, a Mac keyboard below. The keys are a trackpad too: slide on them to move the pointer, then tap to click (twice to double-click), tap two fingers to right-click, move two to scroll, three to swipe between spaces, and hold still a moment before moving to drag. Holding the space bar points as well, and Trackpad turns the whole half into one. Modifiers work held down or tapped (a second tap locks them). The top row has Esc, brightness, Mission Control, Spotlight, dictation, media and volume (F1 to F12 with fn), and Lock or Unlock once Mac Unlock is set up. Pinch out past Fit to see every display and tap one; an ultrawide fills the half's height and follows the pointer; while zoomed, a Fit button and a map bring the whole display back. Opening the Duo flat keeps fold mode up; its close button ends it.
 - **Improve.** Hold two fingers on any screen for half a second, or tap Settings › Improve: a sheet with a thumbnail of the screen, a note (typed, or said with the Smart Keys mic and Settings › Voice) and optional photos. Send posts them to Dross on the Mac, which starts an agent that builds the change. Term reaches Dross through its SSH connection to the host named by `TERM_IMPROVE_HOST` in `app/Config` (default `mac`; empty turns Improve off), so nothing new listens on the network.
 - **A floating menu** for Sessions, tmux, Files, Screen and Settings: double-tap ⌘ on the Smart Keys bar, or tap with three fingers.
 - **Smart Keys** for Esc, Ctrl, Alt, symbols and arrows, with configurable key repeat.
@@ -167,7 +168,7 @@ For the Screen tab, run this on the Mac. It builds Term Screen Host, signs it wi
 scripts/install-screen-host.sh             # --uninstall removes it
 ```
 
-Then allow Term Screen Host in System Settings › Privacy & Security under Screen & System Audio Recording and Accessibility, and allow its first paste from other apps. On the phone, set Settings › Apps › Term › Paste from Other Apps to Allow; otherwise each copy asks, and after Don't Allow, copies wait for Send Clipboard until Term comes back to the foreground. For a locked Mac, turn on Screen Sharing (General › Sharing); Term asks once for the Mac account's password and keeps it in the Keychain.
+Then allow Term Screen Host in System Settings › Privacy & Security under Screen & System Audio Recording and Accessibility, and allow its first paste from other apps. On the phone, set Settings › Apps › Term › Paste from Other Apps to Allow; otherwise each copy asks, and after Don't Allow, copies wait for Send Clipboard until Term comes back to the foreground. For a locked Mac, turn on Screen Sharing (General › Sharing); Term asks once for the Mac account's password and keeps it in the Keychain. For Unlock, run `mac-remote-unlock enroll` on a Mac running the mac-remote-unlock helper and paste the code it prints, with the Mac's tailnet name, into Settings › Mac Unlock; Term keeps the token it gets in the Keychain behind Face ID.
 
 ## Tests and formal checks
 
@@ -211,6 +212,7 @@ Term is installed and used on an iPhone Duo, and its layouts are checked in the 
 - Roaming between networks is covered by the formal model and the interop tests, not by long field use on cellular.
 - Composed input (CJK, dead-key accents) is untested.
 - The Screen tab has been used on an iPhone Duo over cellular. Its adaptive quality is measured against a client throttled on the Mac, not on a cellular link.
+- Fold mode is checked in the Duo simulator: coming up and staying up as the hinge moves, its layout in both orientations and the live picture. Its keys and gestures are covered by unit tests, not yet by use on a Duo.
 
 ## Layout
 
@@ -221,6 +223,7 @@ app/                    Swift app (UIKit + Metal), XcodeGen project in project.y
   Sources/Menu          floating menu, Sessions overview, tmux tab, swipe HUD
   Sources/Files         SFTP browser, viewers, editor
   Sources/Screen        the Screen tab: gestures, toolbar, video, clipboard, Screen Sharing
+  Sources/Fold          fold mode: posture, the picture, the Mac keyboard and trackpad
 core/                   Rust workspace
   termcore              C ABI (include/term.h), sessions, tokio runtime, SFTP, SVG rasterizer
   vt                    libghostty-vt wrapper

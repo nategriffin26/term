@@ -114,6 +114,10 @@ final class MenuModel {
   var tmuxOpening = Set<String>()
   /// The Screen tab's Mac, connected while the window lives; it streams only while shown.
   @ObservationIgnored let screen = ScreenSession()
+  /// Fold mode is up in this window: the Mac shows above the fold, whatever the panel shows.
+  var foldMode = false {
+    didSet { updateScreen() }
+  }
 
   init() {
     tab = UserDefaults.standard.string(forKey: Self.lastTabKey).flatMap(MenuTab.init(rawValue:)) ?? .sessions
@@ -125,7 +129,8 @@ final class MenuModel {
   }
 
   private func updateScreen() {
-    screen.setShown(isOpen && tab == .screen)
+    screen.setFold(foldMode)
+    screen.setShown(foldMode || (isOpen && tab == .screen))
   }
 
   /// Sub-pages from the last opening are gone before the panel shows, with

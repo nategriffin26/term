@@ -208,6 +208,15 @@ final class ScreenSession {
   var keyboardUp = false
   /// Asks for the Mac's password, then does what it was asked for.
   var passwordPrompt: PasswordPrompt?
+  /// Fold mode shows the picture: one display at a time, its own choice
+  /// apart from the Screen tab's (`settings.display`), or all of them to pick from.
+  private(set) var inFold = false
+  /// The display picked in fold mode this time; nil is the built-in display.
+  private var foldDisplay: UInt32?
+  /// Fold mode shows every display, as the Mac arranges them, to pick one (a pinch out past Fit).
+  private(set) var foldOverview = false
+  /// Keys held down on the Mac, by the key pressed: the key each went down as.
+  @ObservationIgnored private var keysDown: [UInt16: UInt16] = [:]
 
   /// The pointer in the Mac's space, drawn locally at once.
   @ObservationIgnored var pointer = CGPoint.zero
@@ -361,16 +370,53 @@ final class ScreenSession {
     return [framebuffer]
   }
 
-  /// The display shown alone, if the Mac still has it; nil is All.
+  /// The display shown alone, if the Mac still has it; nil is All. Fold
+  /// mode shows one, the display picked there, else the built-in one,
+  /// except while its overview shows them all.
   var displayChoice: UInt32? {
-    guard let id = settings.display, hostDisplays.count > 1, hostDisplays.contains(where: { $0.id == id }) else { return nil }
+    guard hostDisplays.count > 1 else { return nil }
+    if inFold {
+      if foldOverview { return nil }
+      if let id = foldDisplay, hostDisplays.contains(where: { $0.id == id }) { return id }
+      return (hostDisplays.first(where: \.isBuiltIn) ?? hostDisplays.first(where: \.isMain) ?? hostDisplays.first)?.id
+    }
+    guard let id = settings.display, hostDisplays.contains(where: { $0.id == id }) else { return nil }
     return id
   }
 
-  /// One tap in the Displays picker; nil is All. The pointer stays on what shows.
+  /// One tap in the Displays picker (nil is All), or a display picked in fold mode's overview.
   func showDisplay(_ id: UInt32?) {
     guard id != displayChoice else { return }
-    updateSettings { $0.display = id }
+    if inFold {
+      foldDisplay = id
+      foldOverview = false
+    } else {
+      updateSettings { $0.display = id }
+    }
+    shownChanged()
+  }
+
+  /// Fold mode's overview: every display, to pick the one to show. A Mac with one display has none.
+  func showFoldOverview() {
+    guard inFold, !foldOverview, hostDisplays.count > 1 else { return }
+    foldOverview = true
+    shownChanged()
+  }
+
+  /// Fold mode comes in (or goes): it opens on the Mac's built-in display
+  /// every time, and a display picked there stays out of the Screen tab.
+  /// Whatever the surface going away held lets go of the Mac first.
+  func setFold(_ on: Bool) {
+    guard on != inFold else { return }
+    releaseInput()
+    inFold = on
+    foldDisplay = nil
+    foldOverview = false
+    shownChanged()
+  }
+
+  /// The picture starts over on what shows now, and the pointer stays on it.
+  private func shownChanged() {
     viewport = nil
     watchShown()
     let frames = shownDisplays.map(\.frame.cg)
@@ -676,10 +722,12 @@ final class ScreenSession {
 
   /// Lets the Mac go before the engine with the input stops having it (the
   /// Screen hides, or Screen Sharing takes over or hands back): the held
-  /// button, the hardware keys, then every modifier the toolbar latched.
+  /// button, the keys held down, then every modifier the toolbar latched.
   private func releaseInput() {
     releaseHeldButton()
     surface?.releaseKeys()
+    for sent in keysDown.values { send(.key(sent, down: false)) }
+    keysDown = [:]
     let held = modifiers.held
     modifiers.reset()
     if !held.isEmpty { send(.modifiers([])) }
@@ -720,16 +768,26 @@ final class ScreenSession {
     if consume { consumeOnce() }
   }
 
+  /// A key down: with Fn held, the key Fn makes of it (`MacKey.withFunction`).
+  /// Held, it repeats as the same key and goes up as it, whatever Fn does meanwhile.
   func keyDown(_ code: UInt16, with extra: ScreenWire.Modifiers = []) {
     let held = modifiers.held
     if !held.isSuperset(of: extra) { send(.modifiers(held.union(extra))) }
-    send(.key(held.contains(.function) ? MacKey.withFunction(code) : code, down: true))
+    let sent = keysDown[code] ?? (held.contains(.function) ? MacKey.withFunction(code) : code)
+    keysDown[code] = sent
+    send(.key(sent, down: true))
   }
 
   func keyUp(_ code: UInt16, with extra: ScreenWire.Modifiers = []) {
     let held = modifiers.held
-    send(.key(held.contains(.function) ? MacKey.withFunction(code) : code, down: false))
+    let sent = keysDown.removeValue(forKey: code) ?? (held.contains(.function) ? MacKey.withFunction(code) : code)
+    send(.key(sent, down: false))
     if !held.isSuperset(of: extra) { send(.modifiers(held)) }
+  }
+
+  /// A function-row key (brightness, volume, media) down or up.
+  func systemKey(_ key: ScreenWire.SystemKey, down: Bool) {
+    send(.systemKey(key, down: down))
   }
 
   /// Text from the software keyboard. With a modifier held, characters a
@@ -946,6 +1004,11 @@ final class ScreenSession {
   private func rememberSynced() {
     if let synced = sync.synced { UserDefaults.standard.set(synced, forKey: Self.syncedKey) }
   }
+}
+
+extension ScreenWire.Display {
+  /// The Mac's own screen: macOS names it "Built-in Retina Display" (or "Built-in Display").
+  var isBuiltIn: Bool { name.hasPrefix("Built-in") }
 }
 
 /// The pointer's display link target: sends the pending move each frame, without keeping the session alive.
