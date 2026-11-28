@@ -48,6 +48,8 @@ final class ScreenSessionTests: XCTestCase {
     }
     var qualities: [ScreenWire.QualityMode] = []
     func setQuality(_ mode: ScreenWire.QualityMode) { qualities.append(mode) }
+    var externalDisplayRequests: [Bool] = []
+    func setExternalDisplays(connected: Bool) { externalDisplayRequests.append(connected) }
     func layer(for display: UInt32) -> CALayer? { nil }
     func close() { closed = true }
   }
@@ -408,6 +410,28 @@ final class ScreenSessionTests: XCTestCase {
     session.showDisplay(Self.external.id)
     XCTAssertEqual(session.shownDisplays.map(\.id), [Self.external.id])
     XCTAssertEqual(host.watched.last, [Self.external.id])
+  }
+
+  // Bug: Built-in only taken from fold mode's overview left the overview
+  // open on one display, so All displays came back to a stale overview
+  // instead of the built-in display; or a second tap while the host worked
+  // sent a second request.
+  func testFoldModeFollowsTheExternalDisplaysGoingAndComingBack() {
+    welcome()
+    host.onEvent(.externalDisplays(.init(connected: true, available: true)))
+    session.setFold(true)
+    session.showFoldOverview()
+    session.setExternalDisplays(connected: false)
+    session.setExternalDisplays(connected: false)
+    XCTAssertEqual(host.externalDisplayRequests, [false], "one request at a time")
+    host.onEvent(.displays([Self.builtIn]))
+    host.onEvent(.externalDisplays(.init(connected: false, available: true)))
+    XCTAssertEqual(session.shownDisplays.map(\.id), [Self.builtIn.id])
+    XCTAssertEqual(host.watched.last, [Self.builtIn.id])
+    session.setExternalDisplays(connected: true)
+    XCTAssertEqual(host.externalDisplayRequests, [false, true])
+    host.onEvent(.displays([Self.builtIn, Self.external]))
+    XCTAssertEqual(session.shownDisplays.map(\.id), [Self.builtIn.id], "back on the built-in display")
   }
 
   // Bug: Fn let go while Delete repeated left Forward Delete held down on the

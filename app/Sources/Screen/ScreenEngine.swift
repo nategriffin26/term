@@ -12,6 +12,8 @@ protocol ScreenEngine: AnyObject {
   func setClipboard(_ clipboard: ScreenWire.Clipboard)
   /// The picture quality to stream at; it holds for the connection.
   func setQuality(_ mode: ScreenWire.QualityMode)
+  /// Built-in only (false) or All displays (true): the Mac's external displays disconnected in software, or back.
+  func setExternalDisplays(connected: Bool)
   /// The layer a display's picture draws in, once the engine knows the display.
   func layer(for display: UInt32) -> CALayer?
   /// Ends the connection; no event follows.
@@ -40,6 +42,7 @@ enum ScreenEvent {
   case lock(Bool)
   case access(ScreenWire.Access)
   case quality(ScreenWire.QualityState)
+  case externalDisplays(ScreenWire.ExternalDisplayState)
   case failure(String)
   case closed(ScreenClosure)
 }
@@ -104,6 +107,10 @@ final class ScreenHostEngine: ScreenEngine {
 
   func setQuality(_ mode: ScreenWire.QualityMode) {
     write(.quality, ScreenWire.QualityRequest(mode: mode))
+  }
+
+  func setExternalDisplays(connected: Bool) {
+    write(.externalDisplays, ScreenWire.ExternalDisplaysRequest(connected: connected))
   }
 
   func layer(for display: UInt32) -> CALayer? { layers[display] }
@@ -226,6 +233,8 @@ final class ScreenReceiver: @unchecked Sendable {
     case .clipboard: post(.event(.clipboard(try ScreenWire.decode(ScreenWire.Clipboard.self, from: payload))))
     case .lock: post(.event(.lock(try ScreenWire.decode(ScreenWire.LockState.self, from: payload).locked)))
     case .qualityState: post(.event(.quality(try ScreenWire.decode(ScreenWire.QualityState.self, from: payload))))
+    case .externalDisplayState:
+      post(.event(.externalDisplays(try ScreenWire.decode(ScreenWire.ExternalDisplayState.self, from: payload))))
     case .access: post(.event(.access(try ScreenWire.decode(ScreenWire.Access.self, from: payload))))
     case .failure: post(.event(.failure(try ScreenWire.decode(ScreenWire.Failure.self, from: payload).message)))
     default: break

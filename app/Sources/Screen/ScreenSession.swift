@@ -199,6 +199,8 @@ final class ScreenSession {
   private(set) var macClipboard: ScreenWire.Clipboard?
   /// The picture quality the host streams at, as it last said.
   private(set) var quality: ScreenWire.QualityState?
+  /// Built-in only or All displays, as the host last said; nil while no host can switch them.
+  private(set) var externalDisplays: ScreenWire.ExternalDisplayState?
   /// The Screen's tab is open in the open panel.
   private(set) var isShown = false
   var openRow: ScreenRow?
@@ -567,6 +569,14 @@ final class ScreenSession {
     engine?.setQuality(mode)
   }
 
+  /// Built-in only (false) or All displays (true): the host disconnects the
+  /// Mac's external displays in software, or connects them again as they were.
+  func setExternalDisplays(connected: Bool) {
+    guard let state = externalDisplays, state.available, !state.changing, state.connected != connected else { return }
+    externalDisplays?.changing = true
+    engine?.setExternalDisplays(connected: connected)
+  }
+
   private func updateSettings(_ change: (inout ScreenSettings) -> Void) {
     change(&settings)
     if let host { settings.save(for: host.id) }
@@ -593,6 +603,8 @@ final class ScreenSession {
     case .displays(let list):
       let before = shownDisplays.map(\.id)
       hostDisplays = list
+      // Down to one display: fold mode's overview has nothing to pick from.
+      if hostDisplays.count < 2 { foldOverview = false }
       if shownDisplays.map(\.id) != before {
         viewport = nil
         watchShown()
@@ -616,11 +628,14 @@ final class ScreenSession {
       updateSharing()
     case .quality(let state):
       quality = state
+    case .externalDisplays(let state):
+      externalDisplays = state
     case .failure(let message):
       DiagnosticLog.record(.screen, "failure", "kind=\(DiagnosticLog.failure(message))")
       show(notice: message)
     case .closed(let closure):
       engine = nil
+      externalDisplays = nil
       if sharing != .live { heldButton = nil }
       stopPasteboardWatch()
       switch closure {

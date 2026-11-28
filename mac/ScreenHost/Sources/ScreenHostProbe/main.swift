@@ -22,6 +22,10 @@ do {
         try exerciseQuality(connection)
         exit(0)
     }
+    if let mode = option("--displays") {
+        try switchDisplays(connection, connected: mode == "on")
+        exit(0)
+    }
     if !arguments.contains("--welcome") {
         let directory = option("--output") ?? NSTemporaryDirectory() + "term-screen-shots"
         try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)

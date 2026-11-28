@@ -275,6 +275,20 @@ final class ScreenToolbar: UIView {
       elements.append(qualityMenu())
     }
     elements.append(clipboard)
+    if let displays = session.externalDisplays, displays.available {
+      // Built-in only: the external displays disconnected in software, their windows on the built-in display.
+      let busy: UIMenuElement.Attributes = displays.changing ? .disabled : []
+      let menu = UIMenu(title: "Displays", image: UIImage(systemName: displays.connected ? "display.2" : "laptopcomputer"), children: [
+        UIAction(title: "All Displays", attributes: busy, state: displays.connected ? .on : .off) { [weak self] _ in
+          self?.session.setExternalDisplays(connected: true)
+        },
+        UIAction(title: "Built-in Only", attributes: busy, state: displays.connected ? .off : .on) { [weak self] _ in
+          self?.session.setExternalDisplays(connected: false)
+        },
+      ])
+      menu.subtitle = displays.connected ? "All Displays" : "Built-in Only"
+      elements.append(menu)
+    }
     elements += [
       cursor,
       UIAction(title: "Type User Password", image: UIImage(systemName: "key.radiowaves.forward")) { [weak self] _ in

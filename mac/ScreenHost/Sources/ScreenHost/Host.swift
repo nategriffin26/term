@@ -12,6 +12,7 @@ final class Host {
     private var clipboardReadPending = false
     private let cursor = Cursor()
     private let power = DisplayPower()
+    private let externals = ExternalDisplays()
     private var streams: [UInt32: DisplayStream] = [:]
     private var watched = Set<UInt32>()
     private var generation = 0
@@ -32,6 +33,16 @@ final class Host {
 
     func start() throws {
         access = Desktop.access(request: true)
+        externals.onChange = { [weak self] state in
+            guard let self, self.welcomed else { return }
+            self.client?.send(.externalDisplayState, state)
+        }
+        externals.onFailure = { [weak self] message in
+            guard let self, self.welcomed else { return }
+            self.client?.send(.failure, ScreenWire.Failure(message: message))
+        }
+        // Displays disconnected before this host started (it quit or crashed meanwhile) come back.
+        externals.connect()
         listener = try SocketListener { [weak self] in self?.connect($0) }
         let center = DistributedNotificationCenter.default()
         for (name, value) in [("com.apple.screenIsLocked", true), ("com.apple.screenIsUnlocked", false)] {
@@ -39,6 +50,10 @@ final class Host {
         }
         observers.append(NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
             self?.reconfigure()
+        })
+        observers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            // macOS connects displays again as it wakes; this runs once that has settled.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self?.externals.woke() }
         })
         print("Term Screen Host listening")
     }
@@ -91,6 +106,7 @@ final class Host {
             pointer = Desktop.pointer
             client?.send(.welcome, ScreenWire.Welcome(name: hostName(), displays: displays, locked: locked, access: access, pointer: pointer))
             client?.send(.qualityState, quality.state)
+            client?.send(.externalDisplayState, externals.state)
             clipboardQueue.async { [clipboard] in clipboard.reset() }
             cursor.reset()
             if let image = cursor.changed() { client?.send(.cursor, image) }
@@ -121,6 +137,9 @@ final class Host {
         case .setClipboard:
             // On this queue, so a ⌘V right behind it pastes the new content.
             clipboard.set(try ScreenWire.decode(ScreenWire.Clipboard.self, from: data))
+        case .externalDisplays:
+            let request = try ScreenWire.decode(ScreenWire.ExternalDisplaysRequest.self, from: data)
+            if request.connected { externals.connect() } else { externals.disconnect() }
         case .pointer, .button, .scroll, .key, .modifiers, .text, .systemKey:
             guard access.input else { client?.send(.failure, ScreenWire.Failure(message: "Allow Term Screen Host in System Settings > Privacy & Security > Accessibility.")); return }
             switch kind {
@@ -197,6 +216,7 @@ final class Host {
         if welcomed { client?.send(.displays, ScreenWire.DisplayList(displays: displays)) }
         stopStreams()
         synchronizeStreams()
+        externals.displaysChanged()
     }
 
     private func sampleQuality() {

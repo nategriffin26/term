@@ -94,6 +94,9 @@ final class ScreenVNCEngine: ScreenEngine {
   /// Screen Sharing sends its framebuffer as it is: no quality to choose.
   func setQuality(_ mode: ScreenWire.QualityMode) {}
 
+  /// Screen Sharing can't disconnect a display: that waits for Term Screen Host.
+  func setExternalDisplays(connected: Bool) {}
+
   func layer(for display: UInt32) -> CALayer? { display == Self.display ? video : nil }
 
   func close() {

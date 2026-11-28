@@ -27,8 +27,6 @@ final class ScreenView: UIView, UIGestureRecognizerDelegate, ScreenSurface {
     static let barInset: CGFloat = 8
     /// Taller than a hardware keyboard's shortcut bar, shorter than any software keyboard.
     static let softKeyboardHeight: CGFloat = 120
-    /// Fold mode: a pinch let go this far below Fit shows every display to pick from.
-    static let overviewZoom: CGFloat = 0.9
   }
 
   /// Where the surface lives: the Screen tab, or fold mode's upper half.
@@ -54,9 +52,12 @@ final class ScreenView: UIView, UIGestureRecognizerDelegate, ScreenSurface {
   private var shownIDs: [UInt32] = []
 
   private var lastTap: (time: CFTimeInterval, stage: CGPoint, mac: CGPoint, count: Int) = (0, .zero, .zero, 0)
-  private enum TwoFinger { case undecided, scroll, pinch }
-  private var twoFinger = TwoFinger.undecided
+  private var twoFinger = TwoFingerGesture.undecided
+  /// Where each finger on the picture landed: two of them decide between scroll and pinch.
+  private let landings = FingerLandings()
   private var pinchAnchor = CGPoint.zero
+  /// The Mac point under the pinch's fingers as they met the picture: in fold mode's overview, the display a pinch opens.
+  private var pinchLanded = CGPoint.zero
   /// Where the last one-finger touch went down.
   private var touchDown = CGPoint.zero
   private var phaser = ScrollPhaser()
@@ -161,6 +162,7 @@ final class ScreenView: UIView, UIGestureRecognizerDelegate, ScreenSurface {
       g.delegate = self
       addGestureRecognizer(g)
     }
+    addGestureRecognizer(landings)
   }
 
   func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
@@ -170,8 +172,8 @@ final class ScreenView: UIView, UIGestureRecognizerDelegate, ScreenSurface {
 
   override func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
     guard session.drivable, !isOnToolbar(g) else { return false }
-    // Fold mode's overview only picks a display.
-    if role == .fold, session.foldOverview { return g === tap }
+    // Fold mode's overview only picks a display: a tap on it, or a pinch in on it.
+    if role == .fold, session.foldOverview { return g === tap || g === pinch }
     if g === edgePan { return edges(for: edgePan) != nil }
     return true
   }
@@ -187,6 +189,17 @@ final class ScreenView: UIView, UIGestureRecognizerDelegate, ScreenSurface {
     super.touchesBegan(touches, with: event)
   }
 
+  /// Scroll or pinch, once two fingers have moved far enough to tell, by how
+  /// they moved since landing: the same answer whichever recognizer asks first.
+  private func decideTwoFingers(_ g: UIGestureRecognizer) {
+    guard twoFinger == .undecided, g.numberOfTouches == 2, landings.points.count == 2 else { return }
+    let landed = Array(landings.points.values)
+    twoFinger = TwoFingerGesture.decide(landed: (landed[0], landed[1]),
+                                        now: (g.location(ofTouch: 0, in: self), g.location(ofTouch: 1, in: self)))
+    // Touch Mode scrolls what is under the fingers.
+    if twoFinger == .scroll, !trackpad { movePointer(to: macPoint(scrollPan.location(in: self)), follow: false) }
+  }
+
   /// Trackpad Mode moves the pointer by the finger's travel; fold mode's picture is always touched directly.
   private var trackpad: Bool { role == .tab && session.settings.cursorMode == .trackpad }
 
@@ -194,7 +207,7 @@ final class ScreenView: UIView, UIGestureRecognizerDelegate, ScreenSurface {
     stopMomentum()
     let location = g.location(in: self), now = CACurrentMediaTime()
     if role == .fold, session.foldOverview {
-      pickDisplay(at: location)
+      pickDisplay(macPoint(location))
       return
     }
     let again = now - lastTap.time < Tune.clickInterval
@@ -246,13 +259,7 @@ final class ScreenView: UIView, UIGestureRecognizerDelegate, ScreenSurface {
     case .began:
       if !isLive(pinch) { twoFinger = .undecided }
     case .changed:
-      if twoFinger == .undecided {
-        let travel = g.translation(in: self)
-        guard hypot(travel.x, travel.y) > Tune.scrollStart else { return }
-        twoFinger = .scroll
-        // Touch Mode scrolls what is under the fingers.
-        if !trackpad { movePointer(to: macPoint(g.location(in: self)), follow: false) }
-      }
+      decideTwoFingers(g)
       guard twoFinger == .scroll, let scale = session.viewport?.scale else { return }
       let t = g.translation(in: self)
       g.setTranslation(.zero, in: self)
@@ -273,12 +280,9 @@ final class ScreenView: UIView, UIGestureRecognizerDelegate, ScreenSurface {
     case .began:
       if !isLive(scrollPan) { twoFinger = .undecided }
       pinchAnchor = location
+      pinchLanded = macPoint(location)
     case .changed:
-      if twoFinger == .undecided {
-        let travel = scrollPan.translation(in: self)
-        guard abs(g.scale - 1) > Tune.pinchStart, hypot(travel.x, travel.y) <= Tune.scrollStart else { return }
-        twoFinger = .pinch
-      }
+      decideTwoFingers(g)
       guard twoFinger == .pinch, g.numberOfTouches >= 2, var viewport = session.viewport else {
         pinchAnchor = location
         return
@@ -290,8 +294,20 @@ final class ScreenView: UIView, UIGestureRecognizerDelegate, ScreenSurface {
       placeLayers()
     default:
       guard twoFinger == .pinch, var viewport = session.viewport else { return }
-      // Fold mode: pinched out well past Fit, every display shows to pick one.
-      if role == .fold, viewport.zoom < Tune.overviewZoom, !session.foldOverview, session.hostDisplays.count > 1 {
+      if role == .fold, session.foldOverview {
+        // Pinched in on the overview: the display under the fingers; otherwise back to the whole overview.
+        if FoldPinchRelease.leavesOverview(zoom: viewport.zoom, velocity: g.velocity) {
+          pickDisplay(pinchLanded)
+        } else {
+          viewport.fitNow()
+          session.viewport = viewport
+          placeLayers(animated: true)
+        }
+        return
+      }
+      // Fold mode: pinched out past Fit, or flicked there, every display shows to pick one.
+      if role == .fold, session.hostDisplays.count > 1,
+         FoldPinchRelease.opensOverview(zoom: viewport.zoom, velocity: g.velocity) {
         session.showFoldOverview()
         setNeedsLayout()
         Haptics.selection()
@@ -305,9 +321,8 @@ final class ScreenView: UIView, UIGestureRecognizerDelegate, ScreenSurface {
     }
   }
 
-  /// Fold mode's overview: the display under the finger shows alone, the pointer where the finger was.
-  private func pickDisplay(at location: CGPoint) {
-    let mac = macPoint(location)
+  /// Fold mode's overview: the display at (or nearest) `mac` shows alone, the pointer there.
+  private func pickDisplay(_ mac: CGPoint) {
     let frames = session.hostDisplays.map { ($0.id, $0.frame.cg) }
     guard let picked = frames.min(by: { a, b in distance(mac, a.1) < distance(mac, b.1) }) else { return }
     session.movePointer(to: ScreenArrangement.clamp(mac, to: [picked.1]))

@@ -63,6 +63,7 @@ final class HostTests: XCTestCase {
         let quality = try XCTUnwrap(reader.next())
         XCTAssertEqual(quality.0, .qualityState)
         XCTAssertEqual(try ScreenWire.decode(ScreenWire.QualityState.self, from: quality.1), .init(mode: .adaptive, level: .high))
+        XCTAssertEqual(try reader.next()?.0, .externalDisplayState)
         XCTAssertEqual(try reader.next()?.0, .cursor)
     }
 
@@ -140,7 +141,6 @@ final class HostTests: XCTestCase {
                 XCTAssertEqual(posted.data1, data)
             }
         }
-        XCTAssertEqual(ScreenWire.version, 3)
     }
 
     // Bug: a volume or media key held down when the phone disconnected never

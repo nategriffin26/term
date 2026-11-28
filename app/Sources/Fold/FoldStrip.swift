@@ -2,11 +2,12 @@ import UIKit
 
 /// Fold mode's function row, a MacBook's top row: close, Esc, brightness,
 /// Mission Control, Spotlight, dictation, media and volume, and at the
-/// end, where Touch ID sits, the Mac's lock. With fn held it is Esc and F1 to F12.
+/// end, where Touch ID sits, the Mac's displays switch and its lock. With fn
+/// held it is Esc and F1 to F12.
 @MainActor
 final class FoldStrip: UIView {
   enum Key: Equatable {
-    case close, escape, missionControl, spotlight, mic, lock
+    case close, escape, missionControl, spotlight, mic, displays, lock
     case system(ScreenWire.SystemKey)
     case function(Int)
   }
@@ -18,6 +19,8 @@ final class FoldStrip: UIView {
   private var buttons: [(key: Key, view: StripKey)] = []
   private var locked = false
   private var enrolled = false
+  /// Built-in only or All displays, while the host can switch them.
+  private var displays: ScreenWire.ExternalDisplayState?
   private var busy = false
   private var listening = false
 
@@ -34,7 +37,7 @@ final class FoldStrip: UIView {
       : [.system(.brightnessDown), .system(.brightnessUp), .missionControl, .spotlight, .mic,
          .system(.previous), .system(.playPause), .system(.next),
          .system(.mute), .system(.volumeDown), .system(.volumeUp)]
-    return [.close, .escape] + row + (enrolled ? [.lock] : [])
+    return [.close, .escape] + row + (displays?.available == true ? [.displays] : []) + (enrolled ? [.lock] : [])
   }
 
   private func rebuild() {
@@ -51,9 +54,9 @@ final class FoldStrip: UIView {
     setNeedsLayout()
   }
 
-  func update(locked: Bool, enrolled: Bool, busy: Bool, listening: Bool) {
-    let rebuilds = enrolled != self.enrolled
-    (self.locked, self.enrolled, self.busy, self.listening) = (locked, enrolled, busy, listening)
+  func update(locked: Bool, enrolled: Bool, busy: Bool, listening: Bool, displays: ScreenWire.ExternalDisplayState?) {
+    let rebuilds = enrolled != self.enrolled || (displays?.available == true) != (self.displays?.available == true)
+    (self.locked, self.enrolled, self.busy, self.listening, self.displays) = (locked, enrolled, busy, listening, displays)
     if rebuilds { rebuild() } else { restyle() }
   }
 
@@ -64,6 +67,13 @@ final class FoldStrip: UIView {
         view.set(symbol: locked ? "lock.open" : "lock", tint: locked ? Chrome.UI.accent : Chrome.UI.fg2)
         view.isEnabled = !busy
         view.accessibilityLabel = locked ? "Unlock Mac" : "Lock Mac"
+      case .displays:
+        // The Mac as it is now: every display, or the built-in one alone.
+        let connected = displays?.connected ?? true
+        view.set(symbol: connected ? "display.2" : "laptopcomputer", tint: connected ? Chrome.UI.fg2 : Chrome.UI.accent)
+        view.isEnabled = displays?.changing != true
+        view.accessibilityLabel = "Displays"
+        view.accessibilityValue = connected ? "All displays" : "Built-in only"
       case .mic:
         view.set(symbol: listening ? "mic.fill" : "mic", tint: listening ? Chrome.UI.accent : Chrome.UI.fg2)
       default:
@@ -74,14 +84,15 @@ final class FoldStrip: UIView {
 
   override func layoutSubviews() {
     super.layoutSubviews()
-    // Close and Esc are wider, as on the Mac; a gap sets close and the lock apart from the row.
+    // Close and Esc are wider, as on the Mac; a gap sets close and the keys at the end apart from the row.
     let gap: CGFloat = 4, apart: CGFloat = 10
     let units = buttons.reduce(CGFloat(0)) { $0 + $1.view.units }
-    let gaps = gap * CGFloat(buttons.count - 1) + apart * (enrolled ? 1 : 0)
+    let end = buttons.first { $0.key == .displays || $0.key == .lock }?.key
+    let gaps = gap * CGFloat(buttons.count - 1) + apart * (end == nil ? 0 : 1)
     let u = (bounds.width - gaps - apart) / units
     var x: CGFloat = 0
     for (index, (key, view)) in buttons.enumerated() {
-      if key == .lock { x += apart }
+      if key == end { x += apart }
       let w = (u * view.units).rounded()
       let width = index == buttons.count - 1 ? bounds.width - x : w
       view.frame = CGRect(x: x, y: 0, width: width, height: bounds.height)
@@ -133,6 +144,7 @@ final class FoldStrip: UIView {
       case .missionControl: "rectangle.3.group"
       case .spotlight: "magnifyingglass"
       case .mic: "mic"
+      case .displays: "display.2"
       case .lock: "lock"
       case .system(let k):
         switch k {

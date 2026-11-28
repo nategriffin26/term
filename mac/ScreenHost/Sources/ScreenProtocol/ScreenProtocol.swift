@@ -18,7 +18,7 @@ import Foundation
 /// Everything on the wire, namespaced so the app's module keeps its own names.
 public enum ScreenWire {
   /// Bumped on any incompatible change; the host closes a client whose hello differs.
-  public static let version = 3
+  public static let version = 4
   /// The host's socket, under the Mac user's home directory (mode 0600 in a 0700 directory).
   public static let socketPath = "~/.term/screen.sock"
   /// The largest frame either side accepts; a clipboard image is the biggest.
@@ -39,6 +39,7 @@ public enum Kind: UInt8, Sendable {
   case modifiers = 0x14  // ModifierState
   case text = 0x15       // TextInput
   case systemKey = 0x16  // SystemKeyEvent
+  case externalDisplays = 0x17 // ExternalDisplaysRequest: disconnect or reconnect the external displays
   case setClipboard = 0x20 // Clipboard: becomes the Mac's clipboard
 
   // Mac -> phone
@@ -52,6 +53,7 @@ public enum Kind: UInt8, Sendable {
   case lock = 0x88         // LockState, whenever the session locks or unlocks
   case access = 0x89       // Access, whenever a privacy grant changes
   case qualityState = 0x8A // QualityState, after Welcome and whenever the mode or the level changes
+  case externalDisplayState = 0x8B // ExternalDisplayState, after Welcome and whenever it changes
   case failure = 0x8F      // Failure: something the user should read; the connection stays open
 }
 
@@ -196,6 +198,26 @@ public struct SystemKeyEvent: Codable, Equatable, Sendable {
   public var key: SystemKey
   public var down: Bool
   public init(key: SystemKey, down: Bool) { self.key = key; self.down = down }
+}
+
+/// The external displays disconnected in software, as if their cables were
+/// pulled (every window moves to the built-in display), or connected again
+/// as they were arranged.
+public struct ExternalDisplaysRequest: Codable, Equatable, Sendable {
+  public var connected: Bool
+  public init(connected: Bool) { self.connected = connected }
+}
+
+public struct ExternalDisplayState: Codable, Equatable, Sendable {
+  /// False while the host keeps the external displays disconnected.
+  public var connected: Bool
+  /// The Mac has a lit built-in display and external displays to disconnect or reconnect.
+  public var available: Bool
+  /// A request is under way.
+  public var changing: Bool
+  public init(connected: Bool, available: Bool, changing: Bool = false) {
+    self.connected = connected; self.available = available; self.changing = changing
+  }
 }
 
 public struct Modifiers: OptionSet, Codable, Hashable, Sendable {

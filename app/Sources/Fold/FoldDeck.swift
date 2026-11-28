@@ -394,6 +394,12 @@ final class FoldDeck: UIView {
       if down { session.press(MacKey.functionKeys[n - 1]); Haptics.keyDown() }
     case .lock:
       if !down { lockKey() }
+    case .displays:
+      // Built-in only ⇄ All displays; the key shows which once the host says so.
+      if !down, let state = session.externalDisplays {
+        session.setExternalDisplays(connected: !state.connected)
+        Haptics.selection()
+      }
     }
     refreshModifiers()
   }
@@ -415,7 +421,7 @@ final class FoldDeck: UIView {
   /// The function row follows the session: the Mac locked or not, dictation listening.
   func update(listening: Bool = false) {
     strip.update(locked: session.locked, enrolled: MacUnlock.shared.isEnrolled,
-                 busy: MacUnlock.shared.busy, listening: listening)
+                 busy: MacUnlock.shared.busy, listening: listening, displays: session.externalDisplays)
     refreshModifiers()
   }
 

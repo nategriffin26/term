@@ -92,6 +92,8 @@ final class Connection {
     var decodeFrames = true
     var recordTimeline = false
     var qualityStates: [(state: ScreenWire.QualityState, time: Double)] = []
+    var displayStates: [ScreenWire.ExternalDisplayState] = []
+    var displayLists: [[ScreenWire.Display]] = []
     var formatsAwaitingKeyframe = Set<UInt32>()
     private var readInterval: Double = 0
     private var nextRead: Double = 0
@@ -168,6 +170,14 @@ final class Connection {
                     qualityStates.append((state, ProcessInfo.processInfo.systemUptime))
                     print("received_quality_mode=\(state.mode.rawValue) level=\(state.level.rawValue) uptime=\(ProcessInfo.processInfo.systemUptime)")
                 case .pointerMoved: pointerCount += 1
+                case .externalDisplayState:
+                    let state = try ScreenWire.decode(ScreenWire.ExternalDisplayState.self, from: payload)
+                    displayStates.append(state)
+                    print("external_displays connected=\(state.connected) available=\(state.available) changing=\(state.changing) uptime=\(ProcessInfo.processInfo.systemUptime)")
+                case .displays:
+                    let list = try ScreenWire.decode(ScreenWire.DisplayList.self, from: payload).displays
+                    displayLists.append(list)
+                    print("displays " + list.map { "\($0.name)@\(Int($0.frame.x)),\(Int($0.frame.y)) \($0.pixelWidth)x\($0.pixelHeight)" }.joined(separator: "; "))
                 case .videoFormat:
                     let format = try ScreenWire.decodeVideoFormat(payload)
                     if formats[format.display] != format {
