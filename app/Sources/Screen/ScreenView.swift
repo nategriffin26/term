@@ -58,6 +58,8 @@ final class ScreenView: UIView, UIGestureRecognizerDelegate, ScreenSurface {
   private var pinchAnchor = CGPoint.zero
   /// The Mac point under the pinch's fingers as they met the picture: in fold mode's overview, the display a pinch opens.
   private var pinchLanded = CGPoint.zero
+  /// Fold mode's pinch under way, read from the fingers.
+  private var foldPinch: FoldPinch?
   /// Where the last one-finger touch went down.
   private var touchDown = CGPoint.zero
   private var phaser = ScrollPhaser()
@@ -281,44 +283,76 @@ final class ScreenView: UIView, UIGestureRecognizerDelegate, ScreenSurface {
       if !isLive(scrollPan) { twoFinger = .undecided }
       pinchAnchor = location
       pinchLanded = macPoint(location)
+      foldPinch = role == .fold ? FoldPinch(zoom: session.viewport?.zoom ?? 1, at: CACurrentMediaTime()) : nil
     case .changed:
       decideTwoFingers(g)
       guard twoFinger == .pinch, g.numberOfTouches >= 2, var viewport = session.viewport else {
         pinchAnchor = location
         return
       }
+      foldPinch?.moved(by: g.scale, at: CACurrentMediaTime())
       viewport.pinch(by: g.scale, anchor: pinchAnchor, to: location)
       g.scale = 1
       pinchAnchor = location
       session.viewport = viewport
       placeLayers()
     default:
+      let pinch = foldPinch
+      foldPinch = nil
       guard twoFinger == .pinch, var viewport = session.viewport else { return }
-      if role == .fold, session.foldOverview {
-        // Pinched in on the overview: the display under the fingers; otherwise back to the whole overview.
-        if FoldPinchRelease.leavesOverview(zoom: viewport.zoom, velocity: g.velocity) {
-          pickDisplay(pinchLanded)
-        } else {
+      if role == .fold, let pinch {
+        let reading = pinch.reading(at: CACurrentMediaTime())
+        let overview = session.foldOverview
+        let opens = !overview && session.hostDisplays.count > 1 && pinch.opensOverview(reading)
+        let leaves = overview && pinch.leavesOverview(reading)
+        logFoldPinch(pinch, reading, velocity: g.velocity, zoom: viewport.zoom, overview: overview, opens: opens, leaves: leaves)
+        if overview {
+          // Pinched in on the overview: the display under the fingers; otherwise back to the whole overview.
+          if leaves {
+            pickDisplay(pinchLanded)
+          } else {
+            viewport.fitNow()
+            session.viewport = viewport
+            placeLayers(animated: true)
+          }
+          return
+        }
+        // Pinched out from Fit, quickly or past it: every display shows to pick one.
+        if opens {
+          session.showFoldOverview()
+          setNeedsLayout()
+          Haptics.selection()
+          return
+        }
+        // Meant below Fit (the fingers, not a lift that spread them): back to Fit.
+        if pinch.startZoom * reading.scale < 1 {
           viewport.fitNow()
           session.viewport = viewport
           placeLayers(animated: true)
+          return
         }
-        return
       }
-      // Fold mode: pinched out past Fit, or flicked there, every display shows to pick one.
-      if role == .fold, session.hostDisplays.count > 1,
-         FoldPinchRelease.opensOverview(zoom: viewport.zoom, velocity: g.velocity) {
-        session.showFoldOverview()
-        setNeedsLayout()
-        Haptics.selection()
-        return
-      }
-      // Below Fit springs back to Fit, centred; anywhere else the picture stays where the fingers left it.
+      // Below Fit springs back to Fit; anywhere else the picture stays where the fingers left it.
       let springs = viewport.zoom < 1
       viewport.endPinch()
       session.viewport = viewport
       placeLayers(animated: springs)
     }
+  }
+
+  /// One line per fold mode pinch, so a pinch that didn't do what was meant can be read back from the log.
+  private func logFoldPinch(_ pinch: FoldPinch, _ reading: FoldPinch.Reading, velocity: CGFloat, zoom: CGFloat,
+                            overview: Bool, opens: Bool, leaves: Bool) {
+    func f(_ value: CGFloat) -> String { String(format: "%.3f", value) }
+    let first = pinch.samples.first?.time ?? 0, last = pinch.samples.last?.time ?? first
+    DiagnosticLog.record(.screen, "fold-pinch",
+      "from=\(overview ? "overview" : "display") startZoom=\(f(pinch.startZoom)) zoom=\(f(zoom))"
+      + " moves=\(pinch.samples.count - 1) ms=\(Int((last - first) * 1000))"
+      + " finalScale=\(f(pinch.samples.last?.scale ?? 1)) scale=\(f(reading.scale))"
+      + " lowest=\(f(reading.lowest)) highest=\(f(reading.highest))"
+      + " settledLowest=\(f(reading.settledLowest)) settledHighest=\(f(reading.settledHighest))"
+      + " out=\(f(reading.fastestOut)) in=\(f(reading.fastestIn)) velocity=\(f(velocity))"
+      + " result=\(opens ? "overview" : leaves ? "display" : "none")")
   }
 
   /// Fold mode's overview: the display at (or nearest) `mac` shows alone, the pointer there.

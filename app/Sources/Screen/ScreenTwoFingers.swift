@@ -55,27 +55,96 @@ final class FingerLandings: UIGestureRecognizer {
   override func reset() { points.removeAll() }
 }
 
-/// Fold mode's pinch let go: from one display to the overview of every
-/// display, or back. The fingers' speed counts, so a quick pinch that lifts
-/// just past Fit goes as far as a slow one pinched further.
-enum FoldPinchRelease {
-  /// A pinch let go at this zoom of Fit, or flicked there, opens the overview.
-  static let overviewZoom: CGFloat = 0.9
-  /// On the overview, a pinch let go at this zoom, or flicked there, shows the display under it.
-  static let displayZoom: CGFloat = 1.1
-  /// How far ahead the pinch's speed carries it when the fingers lift, in seconds.
-  static let carry: CGFloat = 0.15
+/// One pinch in fold mode, read from the fingers rather than the picture.
+/// The picture stops shrinking at `ScreenViewport.rubberZoom`; the fingers'
+/// scale (their distance over the distance where the pinch began) keeps
+/// going, so a quick pinch past the clamp is still known to be one.
+///
+/// As they lift, the fingers' contact points can spring apart within a few
+/// hundredths of a second: on the Duo, a quick pinch out ended zoomed in.
+/// So where the pinch ended is read from before the final `lift` seconds,
+/// while its speed and reach count from every move: springing apart can
+/// neither undo a pinch out nor make one.
+struct FoldPinch {
+  /// Let go at this scale or below: every display.
+  static let overviewScale: CGFloat = 0.9
+  /// On the overview, let go at this scale or above: the display under the fingers.
+  static let displayScale: CGFloat = 1.1
+  /// A pinch this quick (natural-log scale per second, over at least `span`)
+  /// goes all the way however short it is, once it moved `quickReach`.
+  static let quickRate: CGFloat = 1
+  static let quickReach: CGFloat = 0.03
+  static let span: CFTimeInterval = 0.02
+  /// The fingers lifting: where the pinch ended is read from before this.
+  static let lift: CFTimeInterval = 0.04
+  /// From further in than this zoom, a pinch out zooms without opening the overview.
+  static let nearFit: CGFloat = 1.15
 
-  /// `velocity` is UIPinchGestureRecognizer's: scale per second.
-  static func projected(zoom: CGFloat, velocity: CGFloat) -> CGFloat {
-    zoom * max(1 + velocity * carry, 0.1)
+  /// The picture's zoom when the pinch began.
+  let startZoom: CGFloat
+  /// The fingers' scale over time, from 1 where the pinch began.
+  private(set) var samples: [(time: CFTimeInterval, scale: CGFloat)]
+
+  init(zoom: CGFloat, at time: CFTimeInterval) {
+    startZoom = zoom
+    samples = [(time, 1)]
   }
 
-  static func opensOverview(zoom: CGFloat, velocity: CGFloat) -> Bool {
-    zoom < 1 && projected(zoom: zoom, velocity: velocity) < overviewZoom
+  /// The fingers' distance changed by `factor` since the last move.
+  mutating func moved(by factor: CGFloat, at time: CFTimeInterval) {
+    samples.append((time, (samples.last?.scale ?? 1) * factor))
   }
 
-  static func leavesOverview(zoom: CGFloat, velocity: CGFloat) -> Bool {
-    projected(zoom: zoom, velocity: velocity) > displayZoom
+  /// The pinch when the fingers let go.
+  struct Reading: Equatable {
+    /// Where it ended, before the fingers lifted, and how far it went that way.
+    var scale: CGFloat = 1
+    var settledLowest: CGFloat = 1
+    var settledHighest: CGFloat = 1
+    /// How far it went, every move counted.
+    var lowest: CGFloat = 1
+    var highest: CGFloat = 1
+    /// The quickest closing and opening, natural-log scale per second.
+    var fastestOut: CGFloat = 0
+    var fastestIn: CGFloat = 0
+  }
+
+  func reading(at release: CFTimeInterval) -> Reading {
+    var reading = Reading()
+    var from = 0
+    for (index, now) in samples.enumerated() {
+      if index == 0 || now.time <= release - Self.lift {
+        reading.scale = now.scale
+        reading.settledLowest = min(reading.settledLowest, now.scale)
+        reading.settledHighest = max(reading.settledHighest, now.scale)
+      }
+      reading.lowest = min(reading.lowest, now.scale)
+      reading.highest = max(reading.highest, now.scale)
+      // The rate since the latest move at least `span` earlier.
+      while from + 1 < index, now.time - samples[from + 1].time >= Self.span { from += 1 }
+      let then = samples[from]
+      let dt = now.time - then.time
+      guard dt >= Self.span, then.scale > 0, now.scale > 0 else { continue }
+      let rate = log(then.scale / now.scale) / CGFloat(dt)
+      reading.fastestOut = max(reading.fastestOut, rate)
+      reading.fastestIn = max(reading.fastestIn, -rate)
+    }
+    return reading
+  }
+
+  /// From Fit or near it: a quick pinch out, however short, or any pinch let go past `overviewScale`.
+  func opensOverview(_ reading: Reading) -> Bool {
+    guard startZoom <= Self.nearFit else { return false }
+    // Fingers that spread first were zooming in, whatever their lift did.
+    let quick = reading.fastestOut >= Self.quickRate && reading.lowest <= 1 - Self.quickReach
+      && reading.settledHighest < 1 + Self.quickReach
+    return quick || reading.scale <= Self.overviewScale
+  }
+
+  /// On the overview: a quick pinch in, however short, or any pinch let go past `displayScale`.
+  func leavesOverview(_ reading: Reading) -> Bool {
+    let quick = reading.fastestIn >= Self.quickRate && reading.highest >= 1 + Self.quickReach
+      && reading.settledLowest > 1 - Self.quickReach
+    return quick || reading.scale >= Self.displayScale
   }
 }
