@@ -660,8 +660,10 @@ final class ScreenView: UIView, UIGestureRecognizerDelegate, ScreenSurface {
       animated = !shownIDs.isEmpty && session.viewport == nil
       shownIDs = ids
       let shown = session.shownDisplays.map { (frame: $0.frame.cg, pixelWidth: $0.pixelWidth) }
+      // Fold mode's one display fills its half's width and rests on the fold; the overview stays centred.
+      let foldDisplay = role == .fold && !session.foldOverview
       session.viewport = shown.isEmpty ? nil : ScreenViewport(displays: shown, fit: fit, visible: visible,
-                                                             fillsWideHeight: role == .fold && !session.foldOverview)
+                                                             fillsWideHeight: foldDisplay, restsOnBottom: foldDisplay)
       if var viewport = session.viewport {
         viewport.follow(session.pointer, margin: Tune.followMargin)
         session.viewport = viewport

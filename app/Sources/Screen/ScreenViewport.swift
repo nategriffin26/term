@@ -24,6 +24,9 @@ struct ScreenViewport: Equatable {
   /// stage (an ultrawide in fold mode's short half), sliding sideways with
   /// the pointer, instead of shrinking to a strip; narrower regions show whole.
   private(set) var fillsWideHeight = false
+  /// Fit rests the picture on the stage's bottom edge instead of centring it
+  /// there: fold mode's picture sits on the fold, against the keys.
+  private(set) var restsOnBottom = false
 
   /// Zoom a pinch may reach below Fit before it lets go and springs back.
   static let rubberZoom: CGFloat = 0.8
@@ -32,21 +35,23 @@ struct ScreenViewport: Equatable {
   /// A region this much wider than the stage (in aspect) fills its height when `fillsWideHeight`.
   static let wideAspect: CGFloat = 1.25
 
-  init(region: CGRect, fit: CGRect, visible: CGRect, maxScale: CGFloat, fillsWideHeight: Bool = false) {
+  init(region: CGRect, fit: CGRect, visible: CGRect, maxScale: CGFloat, fillsWideHeight: Bool = false, restsOnBottom: Bool = false) {
     self.region = region
     self.fit = fit
     self.visible = visible
     self.maxScale = maxScale
     self.fillsWideHeight = fillsWideHeight
+    self.restsOnBottom = restsOnBottom
     origin = clamped(.zero)
   }
 
   /// `displays` are the shown displays' frames in Mac points with their pixel widths.
-  init(displays: [(frame: CGRect, pixelWidth: Int)], fit: CGRect, visible: CGRect, fillsWideHeight: Bool = false) {
+  init(displays: [(frame: CGRect, pixelWidth: Int)], fit: CGRect, visible: CGRect,
+       fillsWideHeight: Bool = false, restsOnBottom: Bool = false) {
     let region = displays.map(\.frame).reduce(CGRect.null) { $0.union($1) }
     let density = displays.map { CGFloat($0.pixelWidth) / max($0.frame.width, 1) }.max() ?? 1
     self.init(region: region.isNull ? CGRect(x: 0, y: 0, width: 1, height: 1) : region,
-              fit: fit, visible: visible, maxScale: 2 * density, fillsWideHeight: fillsWideHeight)
+              fit: fit, visible: visible, maxScale: 2 * density, fillsWideHeight: fillsWideHeight, restsOnBottom: restsOnBottom)
   }
 
   var fitScale: CGFloat {
@@ -101,7 +106,7 @@ struct ScreenViewport: Equatable {
     origin = placed ? kept(origin) : clamped(origin)
   }
 
-  /// Fit, centred.
+  /// Fit, centred (or resting on the bottom edge).
   mutating func fitNow() {
     zoom = 1
     placed = false
@@ -118,7 +123,7 @@ struct ScreenViewport: Equatable {
     origin = kept(CGPoint(x: location.x - (held.x - region.minX) * scale, y: location.y - (held.y - region.minY) * scale))
   }
 
-  /// The fingers lifted: below Fit springs back to Fit, centred; otherwise the picture stays.
+  /// The fingers lifted: below Fit springs back to Fit; otherwise the picture stays.
   mutating func endPinch() {
     if zoom < 1 { fitNow() }
   }
@@ -170,20 +175,21 @@ struct ScreenViewport: Equatable {
   }
 
   /// Where the picture may sit unplaced, per axis. Narrower than `fit`:
-  /// centred in it, free only to move up from under the keyboard (or right
-  /// from an open side row). Wider: its edges stop at the visible area's edges.
+  /// centred in it (or on its bottom edge), free only to move up from under
+  /// the keyboard (or right from an open side row). Wider: its edges stop at
+  /// the visible area's edges.
   private func clamped(_ value: CGPoint) -> CGPoint {
     let r = ranges()
     return CGPoint(x: min(max(value.x, r.x.0), r.x.1), y: min(max(value.y, r.y.0), r.y.1))
   }
 
   private func ranges() -> (x: (CGFloat, CGFloat), y: (CGFloat, CGFloat)) {
-    func axis(size: CGFloat, fit: (CGFloat, CGFloat), visible: (CGFloat, CGFloat)) -> (CGFloat, CGFloat) {
-      let centred = fit.0 + (fit.1 - fit.0 - size) / 2
+    func axis(size: CGFloat, fit: (CGFloat, CGFloat), visible: (CGFloat, CGFloat), atEnd: Bool) -> (CGFloat, CGFloat) {
+      let rest = atEnd ? fit.1 - size : fit.0 + (fit.1 - fit.0 - size) / 2
       let low: CGFloat, high: CGFloat
       if size <= fit.1 - fit.0 + 0.5 {
-        low = min(centred, visible.1 - size)
-        high = max(centred, visible.0)
+        low = min(rest, visible.1 - size)
+        high = max(rest, visible.0)
       } else {
         low = visible.1 - size
         high = visible.0
@@ -191,8 +197,8 @@ struct ScreenViewport: Equatable {
       return (low, max(low, high))
     }
     let s = scale
-    return (axis(size: region.width * s, fit: (fit.minX, fit.maxX), visible: (visible.minX, visible.maxX)),
-            axis(size: region.height * s, fit: (fit.minY, fit.maxY), visible: (visible.minY, visible.maxY)))
+    return (axis(size: region.width * s, fit: (fit.minX, fit.maxX), visible: (visible.minX, visible.maxX), atEnd: false),
+            axis(size: region.height * s, fit: (fit.minY, fit.maxY), visible: (visible.minY, visible.maxY), atEnd: restsOnBottom))
   }
 }
 

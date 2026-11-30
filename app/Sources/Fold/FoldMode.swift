@@ -76,7 +76,7 @@ final class FoldModeController: UIViewController {
   /// mode rises, and comes forward as it goes; at rest it is as it was.
   weak var term: UIView?
   private let ground = UIView()
-  /// The upper half's picture, its top corners following the display's.
+  /// The upper half's picture, edge to edge, clipped at the fold.
   private let pictureFrame = UIView()
   private lazy var picture = UIHostingController(rootView: ScreenTab(session: session, role: .fold))
   /// The lower half: the Mac's keyboard and trackpad.
@@ -99,8 +99,6 @@ final class FoldModeController: UIViewController {
     let done: () -> Void
   }
 
-  /// The picture's distance from the edges of its half.
-  private static let inset = Chrome.Space.s
   private static let holdToTalk: CFTimeInterval = 0.5
 
   init(session: ScreenSession) {
@@ -118,7 +116,6 @@ final class FoldModeController: UIViewController {
     view.backgroundColor = .clear
     view.addSubview(ground)
     pictureFrame.clipsToBounds = true
-    pictureFrame.cornerConfiguration = .uniformEdges(topRadius: .containerConcentric(minimum: 12), bottomRadius: 12)
     addChild(picture)
     picture.view.backgroundColor = .clear
     pictureFrame.addSubview(picture.view)
@@ -168,8 +165,8 @@ final class FoldModeController: UIViewController {
     }
     ground.frame = bounds
     // Transforms run while fold mode comes and goes: frames go through bounds and centre.
+    // The picture runs from the top edge to the fold: with the status bar hidden the Duo has no top safe area.
     let top = CGRect(x: bounds.minX, y: bounds.minY, width: bounds.width, height: max(fold.minY - bounds.minY, 0))
-      .insetBy(dx: Self.inset, dy: Self.inset)
     pictureFrame.bounds = CGRect(origin: .zero, size: top.size)
     pictureFrame.center = CGPoint(x: top.midX, y: top.midY)
     picture.view.frame = pictureFrame.bounds

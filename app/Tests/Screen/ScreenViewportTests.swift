@@ -221,4 +221,24 @@ final class ScreenViewportTests: XCTestCase {
     XCTAssertEqual(drawn.width, 653, accuracy: 0.01)
     XCTAssertTrue(half.insetBy(dx: -0.5, dy: -0.5).contains(drawn), "the built-in display shows whole")
   }
+
+  // Bug (on the Duo): fold mode's picture floated in the middle of its half,
+  // leaving a dead band between the Mac's screen and the keys; and a pinch
+  // let go below Fit sprang back to the middle.
+  func testFoldModeRestsTheBuiltInDisplayOnTheFoldEdgeToEdge() {
+    let half = CGRect(x: 0, y: 0, width: 669, height: 455.5)  // the Duo's inner display above the fold
+    var laptop = ScreenViewport(displays: [builtIn], fit: half, visible: half, fillsWideHeight: true, restsOnBottom: true)
+    var drawn = laptop.stage(builtIn.frame)
+    XCTAssertEqual(drawn.minX, 0, accuracy: 0.01)
+    XCTAssertEqual(drawn.width, 669, accuracy: 0.01, "edge to edge")
+    XCTAssertEqual(drawn.maxY, 455.5, accuracy: 0.01, "on the fold")
+    laptop.pinch(by: 0.85, anchor: CGPoint(x: 300, y: 300), to: CGPoint(x: 320, y: 260))
+    laptop.endPinch()
+    drawn = laptop.stage(builtIn.frame)
+    XCTAssertEqual(drawn.maxY, 455.5, accuracy: 0.01, "back on the fold")
+
+    let wide = ScreenViewport(displays: [external], fit: half, visible: half, fillsWideHeight: true, restsOnBottom: true)
+    XCTAssertEqual(wide.stage(external.frame).minY, 0, accuracy: 0.01, "the ultrawide fills the half's height")
+    XCTAssertEqual(wide.stage(external.frame).maxY, 455.5, accuracy: 0.01)
+  }
 }
