@@ -157,6 +157,9 @@ final class ScreenSession {
   }
   @ObservationIgnored private var phaseSince = ProcessInfo.processInfo.systemUptime
 
+  /// Display IDs for the diagnostic log: `1,2`, or `none`.
+  static func logIDs(_ ids: [UInt32]) -> String { ids.isEmpty ? "none" : ids.map(String.init).joined(separator: ",") }
+
   /// A phase for the diagnostic log: its name and a failure's kind, never the failure's text.
   private static func logName(_ phase: Phase) -> String {
     switch phase {
@@ -573,6 +576,7 @@ final class ScreenSession {
   /// Mac's external displays in software, or connects them again as they were.
   func setExternalDisplays(connected: Bool) {
     guard let state = externalDisplays, state.available, !state.changing, state.connected != connected else { return }
+    DiagnosticLog.record(.screen, "displays-switch", "connected=\(connected)")
     externalDisplays?.changing = true
     engine?.setExternalDisplays(connected: connected)
   }
@@ -605,7 +609,9 @@ final class ScreenSession {
       hostDisplays = list
       // Down to one display: fold mode's overview has nothing to pick from.
       if hostDisplays.count < 2 { foldOverview = false }
-      if shownDisplays.map(\.id) != before {
+      let shown = shownDisplays.map(\.id)
+      DiagnosticLog.record(.screen, "displays", "ids=\(Self.logIDs(list.map(\.id))) shown=\(Self.logIDs(shown)) changed=\(shown != before)")
+      if shown != before {
         viewport = nil
         watchShown()
       }
@@ -629,6 +635,7 @@ final class ScreenSession {
     case .quality(let state):
       quality = state
     case .externalDisplays(let state):
+      DiagnosticLog.record(.screen, "external-displays", "connected=\(state.connected) available=\(state.available) changing=\(state.changing)")
       externalDisplays = state
     case .failure(let message):
       DiagnosticLog.record(.screen, "failure", "kind=\(DiagnosticLog.failure(message))")

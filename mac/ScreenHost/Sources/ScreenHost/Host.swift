@@ -1,8 +1,10 @@
 import AppKit
+import os
 import ScreenCaptureKit
 import ScreenProtocol
 
 final class Host {
+    static let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "term-screen-host", category: "screen")
     private var listener: SocketListener?
     private var client: SocketClient?
     private var welcomed = false
@@ -128,6 +130,7 @@ final class Host {
         case .keyframe:
             let request = try ScreenWire.decode(ScreenWire.KeyframeRequest.self, from: data)
             streams[request.display]?.keyframe()
+            Self.log.notice("keyframe requested display=\(request.display, privacy: .public) streaming=\(self.streams[request.display] != nil, privacy: .public)")
         case .quality:
             let request = try ScreenWire.decode(ScreenWire.QualityRequest.self, from: data)
             let previous = quality.level
@@ -139,7 +142,7 @@ final class Host {
             clipboard.set(try ScreenWire.decode(ScreenWire.Clipboard.self, from: data))
         case .externalDisplays:
             let request = try ScreenWire.decode(ScreenWire.ExternalDisplaysRequest.self, from: data)
-            if request.connected { externals.connect() } else { externals.disconnect() }
+            externals.request(connected: request.connected)
         case .pointer, .button, .scroll, .key, .modifiers, .text, .systemKey:
             guard access.input else { client?.send(.failure, ScreenWire.Failure(message: "Allow Term Screen Host in System Settings > Privacy & Security > Accessibility.")); return }
             switch kind {
@@ -213,6 +216,7 @@ final class Host {
 
     private func reconfigure() {
         displays = Desktop.displays()
+        Self.log.notice("displays changed ids=\(self.displays.map(\.id), privacy: .public) watched=\(self.watched.sorted(), privacy: .public)")
         if welcomed { client?.send(.displays, ScreenWire.DisplayList(displays: displays)) }
         stopStreams()
         synchronizeStreams()
@@ -294,10 +298,12 @@ final class Host {
                     self.streams[id] = pipeline
                     do { try await pipeline.start() }
                     catch {
+                        Self.log.notice("stream failed to start display=\(id, privacy: .public)")
                         guard self.generation == current else { return }
                         self.streams.removeValue(forKey: id)?.stop()
                         throw error
                     }
+                    Self.log.notice("stream started display=\(id, privacy: .public)")
                     guard self.generation == current else { return }
                     self.power.hold(!self.streams.isEmpty)
                 }

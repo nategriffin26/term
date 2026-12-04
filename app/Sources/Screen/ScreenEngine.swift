@@ -189,6 +189,9 @@ final class ScreenReceiver: @unchecked Sendable {
   private var decoders: [UInt32: ScreenDecoder] = [:]
   private var failed = false
   private let stats = DecodeStats()
+  /// Frames decoded per display since the display list last changed, logged 2 s after it did.
+  private var decodedSinceDisplays: [UInt32: Int] = [:]
+  private var displayLists = 0
 
   func receive(_ bytes: Data) {
     queue.async { [self] in
@@ -208,7 +211,7 @@ final class ScreenReceiver: @unchecked Sendable {
   }
 
   func attach(_ renderer: AVSampleBufferVideoRenderer, to display: UInt32) {
-    queue.async { [self] in decoders[display] = ScreenDecoder(renderer: renderer) }
+    queue.async { [self] in decoders[display] = ScreenDecoder(renderer: renderer, display: display) }
   }
 
   private func handle(_ kind: ScreenWire.Kind, _ payload: Data) throws {
@@ -220,12 +223,24 @@ final class ScreenReceiver: @unchecked Sendable {
       let frame = try ScreenWire.decodeVideoFrame(payload)
       guard let decoder = decoders[frame.display] else { return }
       switch decoder.decode(frame) {
-      case .shown(let ms): stats.add(display: frame.display, decodeMs: ms)
+      case .shown(let ms):
+        stats.add(display: frame.display, decodeMs: ms)
+        decodedSinceDisplays[frame.display, default: 0] += 1
       case .needsKeyframe: let id = frame.display; DispatchQueue.main.async { MainActor.assumeIsolated { self.requestKeyframe?(id) } }
       case .skipped: break
       }
     case .welcome: post(.welcome(try ScreenWire.decode(ScreenWire.Welcome.self, from: payload)))
-    case .displays: post(.displays(try ScreenWire.decode(ScreenWire.DisplayList.self, from: payload).displays))
+    case .displays:
+      let displays = try ScreenWire.decode(ScreenWire.DisplayList.self, from: payload).displays
+      displayLists += 1
+      let list = displayLists
+      decodedSinceDisplays = [:]
+      queue.asyncAfter(deadline: .now() + 2) { [self] in
+        guard list == displayLists else { return }
+        let decoded = displays.map { "\($0.id):\(decodedSinceDisplays[$0.id] ?? 0)" }.joined(separator: ",")
+        DiagnosticLog.record(.screen, "video-after-displays", "decoded=\(decoded)")
+      }
+      post(.displays(displays))
     case .cursor: post(.event(.cursor(try ScreenWire.decode(ScreenWire.CursorImage.self, from: payload))))
     case .pointerMoved:
       let p = try ScreenWire.decode(ScreenWire.Point.self, from: payload)

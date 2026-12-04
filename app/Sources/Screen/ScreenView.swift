@@ -1,3 +1,4 @@
+import AVFoundation
 import GameController
 import SwiftUI
 import UIKit
@@ -711,11 +712,17 @@ final class ScreenView: UIView, UIGestureRecognizerDelegate, ScreenSurface {
     placeLayers(animated: animated)
   }
 
-  /// A placeholder and the video layer for every display the Mac has.
+  /// A placeholder and the video layer for every display the Mac has. The
+  /// stage takes them on and lets them go without its implicit fade: on a
+  /// phone that fade over live video once left the picture grey for good.
   private func attachLayers() {
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    defer { CATransaction.commit() }
     let ids = Set(session.displays.map(\.id))
+    var removed: [UInt32] = [], added: [UInt32] = []
     for (id, layer) in placeholders where !ids.contains(id) { layer.removeFromSuperlayer(); placeholders[id] = nil }
-    for (id, layer) in videos where !ids.contains(id) { layer.removeFromSuperlayer(); videos[id] = nil }
+    for (id, layer) in videos where !ids.contains(id) { layer.removeFromSuperlayer(); videos[id] = nil; removed.append(id) }
     videoMasks = videoMasks.filter { ids.contains($0.key) }
     for display in session.displays {
       if placeholders[display.id] == nil {
@@ -729,9 +736,39 @@ final class ScreenView: UIView, UIGestureRecognizerDelegate, ScreenSurface {
         videos[display.id]?.removeFromSuperlayer()
         videos[display.id] = video
         stage.addSublayer(video)
+        added.append(display.id)
       }
     }
     stylePlaceholders()
+    guard !removed.isEmpty || !added.isEmpty else { return }
+    DiagnosticLog.record(.screen, "layers", "role=\(role) removed=\(ScreenSession.logIDs(removed.sorted())) added=\(ScreenSession.logIDs(added.sorted()))")
+    DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.logPicture() }
+  }
+
+  /// Each shown display's video layer as the picture holds it: whether it
+  /// is on the stage, visible, sized and holding an image to draw.
+  private func logPicture() {
+    guard isCurrent, window != nil else { return }
+    for display in session.shownDisplays {
+      guard let video = videos[display.id] else {
+        DiagnosticLog.record(.screen, "picture", "role=\(role) display=\(display.id) video=none")
+        continue
+      }
+      let sampled = video as? AVSampleBufferDisplayLayer
+      let renderer = sampled?.sampleBufferRenderer
+      let status = switch renderer?.status {
+      case .rendering: "rendering"
+      case .failed: "failed"
+      default: "unknown"
+      }
+      let shown = video.presentation()?.opacity ?? video.opacity
+      let layers = stage.sublayers ?? []
+      let covered = layers.firstIndex { $0 === placeholders[display.id] }.flatMap { p in layers.firstIndex { $0 === video }.map { p > $0 } } ?? false
+      DiagnosticLog.record(.screen, "picture", "role=\(role) display=\(display.id) attached=\(video.superlayer === stage) "
+        + "opacity=\(DiagnosticLog.fraction(Double(shown))) hidden=\(video.isHidden) size=\(Int(video.frame.width))x\(Int(video.frame.height)) "
+        + "ready=\(sampled?.isReadyForDisplay ?? false) renderer=\(status) error=\((renderer?.error as NSError?)?.code ?? 0) "
+        + "covered=\(covered) stage_animations=\(stage.animationKeys()?.count ?? 0)")
+    }
   }
 
   private func stylePlaceholders() {

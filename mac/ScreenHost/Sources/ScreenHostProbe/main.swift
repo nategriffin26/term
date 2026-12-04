@@ -23,7 +23,11 @@ do {
         exit(0)
     }
     if let mode = option("--displays") {
-        try switchDisplays(connection, connected: mode == "on")
+        if mode == "cycle" {
+            try cycleDisplays(connection, welcome: welcome, cycles: Int(option("--cycles") ?? "2") ?? 2)
+        } else {
+            try switchDisplays(connection, connected: mode == "on")
+        }
         exit(0)
     }
     if !arguments.contains("--welcome") {

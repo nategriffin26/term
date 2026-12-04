@@ -50,7 +50,12 @@ final class ScreenSessionTests: XCTestCase {
     func setQuality(_ mode: ScreenWire.QualityMode) { qualities.append(mode) }
     var externalDisplayRequests: [Bool] = []
     func setExternalDisplays(connected: Bool) { externalDisplayRequests.append(connected) }
-    func layer(for display: UInt32) -> CALayer? { nil }
+    /// A layer per display, as the host engine makes one for each display it hears of.
+    var layers: [UInt32: CALayer] = [:]
+    func layer(for display: UInt32) -> CALayer? {
+      if layers[display] == nil { layers[display] = CALayer() }
+      return layers[display]
+    }
     func close() { closed = true }
   }
 
@@ -432,6 +437,39 @@ final class ScreenSessionTests: XCTestCase {
     XCTAssertEqual(host.externalDisplayRequests, [false, true])
     host.onEvent(.displays([Self.builtIn, Self.external]))
     XCTAssertEqual(session.shownDisplays.map(\.id), [Self.builtIn.id], "back on the built-in display")
+  }
+
+  // Bug: on the phone, Built-in only and All displays faded fold mode's
+  // picture to its grey placeholder, and once it stayed grey until fold
+  // mode closed: each display list change took a display's layers off the
+  // stage, or put them back, with an implicit fade over the live video.
+  func testSwitchingDisplaysLeavesThePictureInPlaceWithoutAnimating() {
+    welcome()
+    session.setFold(true)
+    let scene = try! XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+    let window = UIWindow(windowScene: scene)
+    window.frame = CGRect(x: 0, y: 0, width: 669, height: 455)
+    defer { window.isHidden = true }
+    let view = ScreenView(session: session, role: .fold)
+    view.frame = window.bounds
+    window.addSubview(view)
+    window.isHidden = false
+    view.layoutIfNeeded()
+    CATransaction.flush()  // on screen: only layers already drawn animate a change
+    let video = try! XCTUnwrap(host.layers[Self.builtIn.id])
+    let stage = try! XCTUnwrap(video.superlayer)
+    let place = video.frame
+    for list in [[Self.builtIn], [Self.builtIn, Self.external], [Self.builtIn], [Self.builtIn, Self.external]] {
+      host.onEvent(.displays(list))
+      view.setNeedsLayout()
+      view.layoutIfNeeded()
+      XCTAssertTrue(video.superlayer === stage, "\(list.count) displays: the built-in display's video stays on the stage")
+      XCTAssertEqual(video.opacity, 1)
+      XCTAssertEqual(video.frame, place)
+      XCTAssertEqual(stage.animationKeys() ?? [], [], "\(list.count) displays: the stage doesn't fade")
+      XCTAssertEqual(video.animationKeys() ?? [], [])
+      CATransaction.flush()
+    }
   }
 
   // Bug: Fn let go while Delete repeated left Forward Delete held down on the

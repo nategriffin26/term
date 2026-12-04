@@ -13,15 +13,19 @@ final class ScreenDecoder {
     case skipped
   }
 
+  let display: UInt32
   private let renderer: AVSampleBufferVideoRenderer
   private var format: ScreenWire.VideoFormat?
   private var description: CMVideoFormatDescription?
   private var session: VTDecompressionSession?
   private var waitingForKeyframe = true
   private var askedForKeyframe = false
+  private var skipped = 0
+  private var rendererFailed = false
 
-  init(renderer: AVSampleBufferVideoRenderer) {
+  init(renderer: AVSampleBufferVideoRenderer, display: UInt32) {
     self.renderer = renderer
+    self.display = display
     renderer.flush()
   }
 
@@ -61,13 +65,19 @@ final class ScreenDecoder {
     self.description = description
     self.session = session
     waitingForKeyframe = true
+    DiagnosticLog.record(.screen, "video-format", "display=\(display) size=\(next.width)x\(next.height) codec=\(next.codec)")
   }
 
   func decode(_ frame: ScreenWire.VideoFrame) -> Outcome {
     guard let session, let description else { return .skipped }
     if waitingForKeyframe, !frame.isKeyframe {
+      skipped += 1
       defer { askedForKeyframe = true }
       return askedForKeyframe ? .skipped : .needsKeyframe
+    }
+    if waitingForKeyframe {
+      DiagnosticLog.record(.screen, "video-keyframe", "display=\(display) skipped=\(skipped)")
+      skipped = 0
     }
     waitingForKeyframe = false
     askedForKeyframe = false
@@ -75,13 +85,14 @@ final class ScreenDecoder {
 
     let start = CACurrentMediaTime()
     var image: CVImageBuffer?
-    var failed = false
+    var failed: OSStatus = noErr
     let status = VTDecompressionSessionDecodeFrame(session, sampleBuffer: sample, flags: [], infoFlagsOut: nil) {
       status, _, decoded, _, _ in
-      if status == noErr { image = decoded } else { failed = true }
+      if status == noErr { image = decoded } else { failed = status }
     }
     let ms = (CACurrentMediaTime() - start) * 1000
-    guard status == noErr, !failed else {
+    guard status == noErr, failed == noErr else {
+      DiagnosticLog.record(.screen, "video-decode-failed", "display=\(display) status=\(status == noErr ? failed : status) keyframe=\(frame.isKeyframe)")
       waitingForKeyframe = true
       return .needsKeyframe
     }
@@ -91,7 +102,13 @@ final class ScreenDecoder {
   }
 
   private func show(_ image: CVImageBuffer) {
-    if renderer.status == .failed || renderer.requiresFlushToResumeDecoding { renderer.flush() }
+    let failed = renderer.status == .failed
+    if failed != rendererFailed {
+      rendererFailed = failed
+      let code = (renderer.error as NSError?)?.code ?? 0
+      DiagnosticLog.record(.screen, failed ? "video-renderer-failed" : "video-renderer-ok", "display=\(display) error=\(code)")
+    }
+    if failed || renderer.requiresFlushToResumeDecoding { renderer.flush() }
     var format: CMVideoFormatDescription?
     CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: image, formatDescriptionOut: &format)
     guard let format else { return }

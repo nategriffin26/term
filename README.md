@@ -202,7 +202,7 @@ Recordings and per-frame `*-coverage.json` reports go to `local/diagram-scroll`.
 
 Both checks were seen to fail on deliberate bugs planted in a scratch copy of the code. The details, bounds and assumptions are in [`.omp/skills`](.omp/skills).
 
-`ScreenHostProbe` checks a running host end to end. It only connects through sshd, so forward the host's socket first (`ssh -L /tmp/screen.sock:<home>/.term/screen.sock <mac>`). Then `swift run -c release ScreenHostProbe --socket /tmp/screen.sock --output <folder>` saves a decoded frame of each display. With `--quality` it instead covers both displays with its own full-screen window for about a minute and checks each fixed level's pixel size and bitrate, adaptive stepping down and back up, the pointer's first image and its echo. `--displays off` and `--displays on` switch the external displays as the app's Built-in Only and All Displays do, and print the display list the host reports back.
+`ScreenHostProbe` checks a running host end to end. It only connects through sshd, so forward the host's socket first (`ssh -L /tmp/screen.sock:<home>/.term/screen.sock <mac>`). Then `swift run -c release ScreenHostProbe --socket /tmp/screen.sock --output <folder>` saves a decoded frame of each display. With `--quality` it instead covers both displays with its own full-screen window for about a minute and checks each fixed level's pixel size and bitrate, adaptive stepping down and back up, the pointer's first image and its echo. `--displays off` and `--displays on` switch the external displays as the app's Built-in Only and All Displays do, and print the display list the host reports back. `--displays cycle` watches the built-in display as fold mode does, switches off and on (`--cycles` times, 2 by default), and fails if the built-in display's picture stops after a switch. Screen Host logs each switch, display change and stream start and stop to the unified log under its bundle ID.
 
 ## Status
 
@@ -213,7 +213,7 @@ Term is installed and used on an iPhone Duo, and its layouts are checked in the 
 - Composed input (CJK, dead-key accents) is untested.
 - The Screen tab has been used on an iPhone Duo over cellular. Its adaptive quality is measured against a client throttled on the Mac, not on a cellular link.
 - Fold mode is used on an iPhone Duo. The quick pinch to every display is covered by unit tests, not yet by a finger on the Duo.
-- Built-in Only and All Displays were checked on an M5 Pro MacBook Pro on macOS 27 with one external display: windows moved to the built-in display and back, and the external came back at its old place and resolution. Coming back after the Mac sleeps is untested.
+- Built-in Only and All Displays were checked on an M5 Pro MacBook Pro on macOS 27 with one external display: windows moved to the built-in display and back, and the external came back at its old place and resolution. Coming back after the Mac sleeps is untested. Once, on the Duo, fold mode's picture faded to grey after a switch and stayed grey until fold mode closed. The fade it went through is gone, but the fault has not been reproduced on demand, so that fix is unproven; Term's diagnostic log records each switch and the picture's state after it.
 
 ## Layout
 

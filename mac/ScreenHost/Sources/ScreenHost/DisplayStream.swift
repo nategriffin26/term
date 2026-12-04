@@ -1,4 +1,5 @@
 import AppKit
+import os
 import ScreenCaptureKit
 import VideoToolbox
 import ScreenProtocol
@@ -43,6 +44,9 @@ final class DisplayStream: NSObject, SCStreamOutput, SCStreamDelegate {
     private var codecDrops = 0
     private var statisticsStart = DispatchTime.now().uptimeNanoseconds
     private let statistics = ProcessInfo.processInfo.environment["TERM_SCREEN_METRICS"] == "1"
+    private let created = DispatchTime.now().uptimeNanoseconds
+    private var framesSent = 0
+    private var framesDropped = 0
 
     init(display: ScreenWire.Display, source: SCDisplay, level: ScreenWire.QualityLevel,
          congested: @escaping () -> Bool, transportSkipped: @escaping () -> Void,
@@ -78,6 +82,7 @@ final class DisplayStream: NSObject, SCStreamOutput, SCStreamDelegate {
     func stop() {
         guard !stopped else { return }
         stopped = true
+        Host.log.notice("stream stopped display=\(self.display.id, privacy: .public) sent=\(self.framesSent, privacy: .public) transport_drops=\(self.framesDropped, privacy: .public)")
         refresh?.cancel()
         refresh = nil
         lastImage = nil
@@ -247,12 +252,17 @@ final class DisplayStream: NSObject, SCStreamOutput, SCStreamDelegate {
         guard copied == noErr else { return }
         let frame = ScreenWire.VideoFrame(display: display.id, isKeyframe: key, captureMicros: timing.capture, sample: bytes)
         if (!awaitingKeyframe || key) && output(newFormat, frame) {
+            if framesSent == 0 {
+                Host.log.notice("stream first frame display=\(self.display.id, privacy: .public) key=\(key, privacy: .public) format=\(newFormat != nil, privacy: .public) after_ms=\((DispatchTime.now().uptimeNanoseconds - self.created) / 1_000_000, privacy: .public)")
+            }
+            framesSent += 1
             awaitingKeyframe = false
             if let newFormat { format = newFormat }
             sentFrames += 1
             sentBytes += length
             transportSent()
         } else {
+            framesDropped += 1
             transportDrops += 1
             transportSkipped()
             awaitingKeyframe = true
