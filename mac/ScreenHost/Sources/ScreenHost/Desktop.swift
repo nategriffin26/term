@@ -38,11 +38,20 @@ struct Desktop {
         let point = CGEvent(source: nil)?.location ?? .zero
         return .init(x: point.x, y: point.y)
     }
+}
 
-    static func wake() {
-        var assertion = IOPMAssertionID(0)
+/// A phone connecting wakes the Mac's display; the activity ends with the connection.
+final class UserActivity {
+    private var assertion = IOPMAssertionID(0)
+    func declare() {
         IOPMAssertionDeclareUserActivity("Term Screen connection" as CFString, kIOPMUserActiveLocal, &assertion)
     }
+    func end() {
+        guard assertion != 0 else { return }
+        IOPMAssertionRelease(assertion)
+        assertion = 0
+    }
+    deinit { end() }
 }
 
 final class DisplayPower {

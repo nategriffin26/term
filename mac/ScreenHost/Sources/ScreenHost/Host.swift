@@ -14,6 +14,7 @@ final class Host {
     private var clipboardReadPending = false
     private let cursor = Cursor()
     private let power = DisplayPower()
+    private let activity = UserActivity()
     private let externals = ExternalDisplays()
     private var streams: [UInt32: DisplayStream] = [:]
     private var watched = Set<UInt32>()
@@ -76,7 +77,7 @@ final class Host {
             guard let self else { return }
             for stream in self.streams.values { stream.drained() }
         }
-        Desktop.wake()
+        activity.declare()
     }
 
     private func disconnect() {
@@ -90,6 +91,7 @@ final class Host {
         transportSkips = 0
         transportFrames = 0
         client = nil
+        activity.end()
     }
 
     private func receive(_ kind: ScreenWire.Kind, _ data: Data) throws {

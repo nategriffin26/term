@@ -1,5 +1,6 @@
 import XCTest
 import AppKit
+import IOKit.pwr_mgt
 import ScreenProtocol
 @testable import ScreenHost
 
@@ -346,6 +347,35 @@ final class HostTests: XCTestCase {
         defer { Darwin.close(pair[0]); Darwin.close(pair[1]) }
         XCTAssertFalse(SocketListener.isSSHPeer(pair[0]))
         XCTAssertFalse(SocketListener.isSSHPeer(-1))
+    }
+
+    // Bug: every connection declared a new user activity and none was ever released,
+    // so with display sleep off the Mac listed "Term Screen connection" (and kept its
+    // display awake) for every phone that had ever connected.
+    func testUserActivityEndsWithTheConnection() throws {
+        func held() throws -> Int {
+            var byProcess: Unmanaged<CFDictionary>?
+            XCTAssertEqual(IOPMCopyAssertionsByProcess(&byProcess), kIOReturnSuccess)
+            let all = try XCTUnwrap(byProcess?.takeRetainedValue() as? [NSNumber: [[String: Any]]])
+            return (all[NSNumber(value: getpid())] ?? []).filter { $0[kIOPMAssertionNameKey] as? String == "Term Screen connection" }.count
+        }
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let host = Host(clipboard: Clipboard(pasteboard: board))
+        let before = try held()
+        func connect() -> (SocketClient, Int32) {
+            var pair: [Int32] = [0, 0]
+            XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair), 0)
+            let client = SocketClient(pair[0])
+            host.connect(client)
+            return (client, pair[1])
+        }
+        let first = connect()
+        let second = connect()
+        defer { Darwin.close(first.1); Darwin.close(second.1) }
+        XCTAssertEqual(try held(), before + 1, "a phone that replaced another holds one activity")
+        second.0.close()
+        XCTAssertEqual(try held(), before, "no activity is left once the phone is gone")
     }
 
     func testSlowClientCannotQueueAThirdVideoFrame() {
