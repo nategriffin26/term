@@ -14,7 +14,7 @@ import ScreenProtocol
 /// built-in display is never left the only display while it is dark.
 final class ExternalDisplays {
     /// Which display a slot holds: a display ID can change hands after sleep or a replug.
-    struct Identity: Codable, Equatable {
+    struct Identity: Codable, Hashable {
         var vendor: UInt32
         var model: UInt32
         var serial: UInt32
@@ -43,7 +43,6 @@ final class ExternalDisplays {
     struct WindowServer {
         /// Every display slot, disconnected ones too; nil when the window server doesn't answer.
         var slots: () -> [Slot]?
-        var isActive: (UInt32) -> Bool
         /// Where a display sits and the mode ID of its resolution.
         var place: (UInt32) -> (origin: CGPoint, modeID: Int32)
         /// Lights (true) or darkens the displays named, in one configuration for the login session.
@@ -63,13 +62,41 @@ final class ExternalDisplays {
         !slots.contains { $0.active && !$0.placeholder }
     }
 
-    /// The slot a saved display is in now: its old ID while that still holds
-    /// it, otherwise the same display under a new ID. Nil once it is unplugged.
-    static func slot(for saved: Saved, in slots: [Slot]) -> Slot? {
-        if let same = slots.first(where: { $0.id == saved.id && $0.identity == saved.identity }) { return same }
-        guard saved.identity.vendor != 0 else { return nil }
-        return slots.first { !$0.builtIn && $0.identity == saved.identity }
+    /// What the empty slots macOS keeps report: an identity that names no display.
+    static let noIdentity = Identity(vendor: 0, model: 0, serial: 0)
+
+    /// The slot each saved display is in now, one slot per display, taken in
+    /// order of saved ID: an unclaimed external slot with its identity, a
+    /// dark one first (a saved display went dark; an identical monitor that
+    /// is lit is another one), then the one under its old ID, then the lowest
+    /// ID. The built-in display, and a display that reports no identity, only
+    /// under its old ID. Nil for one that is unplugged.
+    static func match(_ saved: [Saved], in slots: [Slot]) -> [Slot?] {
+        var found = [Slot?](repeating: nil, count: saved.count)
+        var claimed = Set<UInt32>()
+        for index in saved.indices.sorted(by: { saved[$0].id < saved[$1].id }) {
+            let saved = saved[index]
+            let candidates = slots.filter { slot in
+                slot.identity == saved.identity && !claimed.contains(slot.id)
+                    && (slot.id == saved.id || !(slot.builtIn || saved.identity == noIdentity))
+            }
+            func rank(_ slot: Slot) -> (Int, Int, UInt32) { (slot.active ? 1 : 0, slot.id == saved.id ? 0 : 1, slot.id) }
+            guard let slot = candidates.min(by: { rank($0) < rank($1) }) else { continue }
+            found[index] = slot
+            claimed.insert(slot.id)
+        }
+        return found
     }
+
+    /// Some saved display could be either of two slots: two share an
+    /// identity, or identical monitors are plugged in.
+    static func ambiguous(_ saved: [Saved], in slots: [Slot]) -> Bool {
+        Set(saved.map(\.identity)).count < saved.count
+            || saved.contains { saved in slots.filter { !$0.builtIn && $0.identity == saved.identity }.count > 1 }
+    }
+
+    /// The slot one saved display is in now (see `match`).
+    static func slot(for saved: Saved, in slots: [Slot]) -> Slot? { match([saved], in: slots)[0] }
 
     /// What Built-in only took away, written down before it goes: the
     /// displays that went, and the built-in display's place, which moves when
@@ -133,12 +160,15 @@ final class ExternalDisplays {
         publish()
         Self.log.notice("disconnect displays=\(targets.map(\.id), privacy: .public)")
         server.enable(targets.map(\.id), false)
-        settle(until: { targets.allSatisfy { !server.isActive($0.id) } }) { [weak self] in
+        settle(until: { _ in
+            server.slots().map { slots in Self.match(next.gone, in: slots).allSatisfy { $0?.active != true } } ?? false
+        }) { [weak self] in
             guard let self else { return }
             self.changing = false
-            let stayed = targets.contains { server.isActive($0.id) }
+            let slots = server.slots()
+            let stayed = slots.map { Self.match(next.gone, in: $0).contains { $0?.active == true } } ?? false
             Self.log.notice("disconnected stayed=\(stayed, privacy: .public)")
-            if stayed || server.slots().map(Self.dark) == true {
+            if stayed || slots.map(Self.dark) == true {
                 // Refused, or nothing is left lit (the lid shut meanwhile): all of them come back.
                 self.connect()
                 if stayed { self.fail("The Mac didn't disconnect its external display.") }
@@ -155,31 +185,58 @@ final class ExternalDisplays {
         // Unread, the record stays for another try: an unreadable list is no proof a display is unplugged.
         guard let slots = server.slots() else { return fail(Self.unreadable) }
         // An external display unplugged meanwhile has nothing to come back to.
-        let back = record.gone.compactMap { saved in Self.slot(for: saved, in: slots).map { (saved, $0.id) } }
+        let found = Self.match(record.gone, in: slots)
         let builtIn = Self.slot(for: record.builtIn, in: slots).map { (record.builtIn, $0.id) }
         changing = true
         publish()
-        Self.log.notice("connect displays=\(back.map(\.1), privacy: .public)")
-        server.enable(back.map(\.1), true)
-        // The window server's answer can be an error while the display does come back: its state decides.
-        settle(until: { back.allSatisfy { server.isActive($0.1) } }) { [weak self] in
+        Self.log.notice("connect displays=\(found.compactMap { $0?.id }, privacy: .public)")
+        server.enable(found.compactMap { $0?.id }, true)
+        // Only the slots decide, read again at each check and matched by
+        // identity: the window server's answer can be an error while a
+        // display does come back, and a display darkened a moment ago can
+        // still read lit. One counts as back once seen dark and then lit
+        // while no check has found a display renumbered or identical
+        // monitors to mistake it for; otherwise only if it reads lit at the
+        // last check, once any lag has passed.
+        let numbering = Self.numbering(slots)
+        var steady = true
+        var seenDark = Set(found.indices.filter { found[$0]?.active == false })
+        var now = found
+        var back: Set<Int> = []
+        var unread = false
+        settle(until: { last in
+            guard let slots = server.slots() else {
+                unread = last
+                return false
+            }
+            now = Self.match(record.gone, in: slots)
+            seenDark.formUnion(now.indices.filter { now[$0]?.active == false })
+            steady = steady && !Self.ambiguous(record.gone, in: slots) && Self.numbering(slots) == numbering
+            back = Set(found.indices.filter { index in
+                found[index] != nil && now[index]?.active == true && (last || (steady && seenDark.contains(index)))
+            })
+            return found.indices.allSatisfy { found[$0] == nil || back.contains($0) }
+        }) { [weak self] in
             guard let self else { return }
-            let missing = back.filter { !server.isActive($0.1) }
-            let places = back.filter { server.isActive($0.1) } + (builtIn.map { [$0] } ?? [])
+            // One not seen back stays written down under its current ID, for another try.
+            let missing = found.indices.compactMap { index in
+                found[index].flatMap { start in back.contains(index) ? nil : (index, (now[index] ?? start).id) }
+            }
+            let places = back.sorted().compactMap { index in now[index].map { (record.gone[index], $0.id) } } + (builtIn.map { [$0] } ?? [])
             server.restore(self.misplaced(places, server))
-            // One that didn't come back stays written down, for another try.
-            let kept = missing.isEmpty ? nil : Record(gone: missing.map { saved, id in var kept = saved; kept.id = id; return kept },
+            let kept = missing.isEmpty ? nil : Record(gone: missing.map { index, id in var kept = record.gone[index]; kept.id = id; return kept },
                                                       builtIn: record.builtIn)
             self.record = kept
             _ = self.write(kept)
-            self.settle(until: { self.misplaced(places, server).isEmpty }, tries: 10) { [weak self] in
+            self.settle(until: { _ in self.misplaced(places, server).isEmpty }, tries: 10) { [weak self] in
                 guard let self else { return }
                 self.changing = false
                 let moved = self.misplaced(places, server)
                 Self.log.notice("connected missing=\(missing.map(\.1), privacy: .public) misplaced=\(moved.map(\.1), privacy: .public)")
                 self.publish()
                 if !missing.isEmpty {
-                    self.fail("An external display didn't come back. Try again, or unplug it and plug it in again.")
+                    // Unread, the record stays as well: the list is no proof either way.
+                    self.fail(unread ? Self.unreadable : "An external display didn't come back. Try again, or unplug it and plug it in again.")
                 } else if !moved.isEmpty {
                     self.fail("The external display came back, but not where it was or not at its old resolution.")
                 }
@@ -195,13 +252,16 @@ final class ExternalDisplays {
     }
 
     /// After sleep macOS may connect the external displays again by itself:
-    /// Built-in only holds, unless the built-in display isn't lit to take over.
+    /// Built-in only holds, unless the built-in display isn't lit to take
+    /// over, or identical monitors leave it unclear which lit one went dark
+    /// before (it stays lit, and All displays clears the record).
     func woke() {
         guard var record, !changing, let server, let slots = server.slots() else { return publish() }
         guard slots.contains(where: { $0.builtIn && $0.active }) else { return connect() }
+        guard !Self.ambiguous(record.gone, in: slots) else { return publish() }
         var returned: [UInt32] = []
-        for index in record.gone.indices {
-            guard let slot = Self.slot(for: record.gone[index], in: slots) else { continue }
+        for (index, slot) in Self.match(record.gone, in: slots).enumerated() {
+            guard let slot else { continue }
             record.gone[index].id = slot.id
             if slot.active { returned.append(slot.id) }
         }
@@ -234,12 +294,18 @@ final class ExternalDisplays {
         return (try? data.write(to: file, options: .atomic)) != nil
     }
 
-    /// Checks `done` every 0.2 s, `tries` times at most, then goes on either way.
-    private func settle(until done: @escaping () -> Bool, tries: Int = 25, then next: @escaping () -> Void) {
-        if done() || tries == 0 { return next() }
+    /// Checks `done` every 0.2 s, `tries` times at most, then goes on either
+    /// way; `done` hears whether it is the last check.
+    private func settle(until done: @escaping (_ last: Bool) -> Bool, tries: Int = 25, then next: @escaping () -> Void) {
+        if done(tries == 0) || tries == 0 { return next() }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
             self?.settle(until: done, tries: tries - 1, then: next)
         }
+    }
+
+    /// Which identity holds each display ID: it changes when displays are renumbered (a sleep, a replug).
+    private static func numbering(_ slots: [Slot]) -> [UInt32: Identity] {
+        Dictionary(slots.map { ($0.id, $0.identity) }, uniquingKeysWith: { first, _ in first })
     }
 
     private func saved(_ slot: Slot, _ server: WindowServer) -> Saved {
@@ -284,7 +350,6 @@ extension ExternalDisplays.WindowServer {
                                           builtIn: CGDisplayIsBuiltin(id) == 1, active: CGDisplayIsActive(id) == 1)
                 }
             },
-            isActive: { CGDisplayIsActive($0) == 1 },
             place: { (CGDisplayBounds($0).origin, CGDisplayCopyDisplayMode($0)?.ioDisplayModeID ?? 0) },
             enable: { ids, enabled in
                 guard !ids.isEmpty else { return }
