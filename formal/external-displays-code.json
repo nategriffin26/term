@@ -1,0 +1,17 @@
+{
+  "mac/ScreenHost/Sources/ScreenHost/ExternalDisplays.swift:ambiguous": "1b149ad532f60466b58b7fdb99f38c66a5877915cd5c2856e30eb277a78b2539",
+  "mac/ScreenHost/Sources/ScreenHost/ExternalDisplays.swift:connect": "55f7f0312c662f32f738c73bd838cea7efb2a8cf5c904cdc9fdcfea25236fe27",
+  "mac/ScreenHost/Sources/ScreenHost/ExternalDisplays.swift:dark": "aa727ce920a8bdabb34b37eeaf78e6fcb56a8a061b3de0247b178f60e05296df",
+  "mac/ScreenHost/Sources/ScreenHost/ExternalDisplays.swift:disconnect": "4cbcf587a3cc717d3095cf03a5845f1f18669dc865c4eb727c0c9e2e4a0970e8",
+  "mac/ScreenHost/Sources/ScreenHost/ExternalDisplays.swift:disconnectable": "dcda6dc8deb435c34b045dbf4b51504a9d7b260dab5c129a1c27d17142211c3e",
+  "mac/ScreenHost/Sources/ScreenHost/ExternalDisplays.swift:displaysChanged": "512e43223e747511509eb6cd02d9339eb9d53af5198a3bc04601f94675f4a3c8",
+  "mac/ScreenHost/Sources/ScreenHost/ExternalDisplays.swift:match": "706453094d003bc4b64fc50c0f5e9ac9c1939e0943fcb0e26be159aaaa683570",
+  "mac/ScreenHost/Sources/ScreenHost/ExternalDisplays.swift:numbering": "ba1d107a9ad4114885c2d6b16e5fd05b50fb83c29953038c523324e48b8cc20f",
+  "mac/ScreenHost/Sources/ScreenHost/ExternalDisplays.swift:request": "8c394a9b45d88351ed09ae6f66c4d9eb391f30f069e9521c4857a19dbd810a09",
+  "mac/ScreenHost/Sources/ScreenHost/ExternalDisplays.swift:settle": "22c86ebe2a3bcdfa8d057a005cd6e6954ec233c429ede68ffa29cb7398ed24bb",
+  "mac/ScreenHost/Sources/ScreenHost/ExternalDisplays.swift:slot": "e056354da8d0f063213a66eef41f51b600f0b2862b330c336215057eb167eee1",
+  "mac/ScreenHost/Sources/ScreenHost/ExternalDisplays.swift:woke": "ba98175c88d173d18c88716f1820bae9e23ef94fa84a039d95cfeabe66b3afa8",
+  "mac/ScreenHost/Sources/ScreenHost/ExternalDisplays.swift:write": "37815bdd1a31ab0891d4fe5a7610baca0cb978239756d0cab6e9e7a7aa5f8044",
+  "mac/ScreenHost/Sources/ScreenHost/Host.swift:reconfigure": "d643e9cb9533d519a2f31d805eb3996431a4f4ea8e2412c2dbc59990da079559",
+  "mac/ScreenHost/Sources/ScreenHost/Host.swift:start": "744232d0e8fd3db81b698d991e4ea7a9d69ab3c8b41d2e3d5aebd4e8e7bcf037"
+}

@@ -10,14 +10,12 @@ import shutil
 import subprocess
 import sys
 import time
-import urllib.request
+
+import tlc
 
 ROOT = Path(__file__).resolve().parents[1]
 FORMAL = ROOT / "formal"
 CACHE = ROOT / "local" / "formal" / "mosh-resume"
-VERSION = "1.8.0"
-SHA256 = "d15655eeaff4b3f7b3d65c46b838bc0f35d131b2ef4b1e473689b62c98d4726f"
-URL = f"https://github.com/tlaplus/tlaplus/releases/download/v{VERSION}/tla2tools.jar"
 COVERAGE = {
     "core/mosh/src/lib.rs": ["resumed_sequence", "new", "receive", "latest_number", "next_send", "next_wake", "next_datagram", "resume", "save", "restore"],
     "core/mosh/src/state.rs": ["acknowledge", "add_sent", "assumed", "retain_from", "may_apply", "discard_before"],
@@ -74,21 +72,6 @@ def fingerprints():
     return result
 
 
-def tool():
-    jar = CACHE / f"tla2tools-{VERSION}.jar"
-    if not jar.exists():
-        download = jar.with_suffix(".download")
-        print(f"Fetching TLC {VERSION} from {URL}", flush=True)
-        urllib.request.urlretrieve(URL, download)
-        if hashlib.sha256(download.read_bytes()).hexdigest() != SHA256:
-            download.unlink()
-            raise RuntimeError("TLC checksum mismatch; do not accept a republished tag silently")
-        download.replace(jar)
-    if hashlib.sha256(jar.read_bytes()).hexdigest() != SHA256:
-        raise RuntimeError(f"TLC checksum mismatch: remove {jar.relative_to(ROOT)} and rerun")
-    return jar
-
-
 def probe():
     project = CACHE / "probe"
     (project / "src").mkdir(parents=True, exist_ok=True)
@@ -134,7 +117,7 @@ def main():
     if changed:
         raise RuntimeError("Code/model correspondence needs review (.omp/skills/mosh-resume-formal/SKILL.md):\n  " + "\n  ".join(sorted(changed)))
     start = time.monotonic()
-    jar = tool()
+    jar = tlc.jar(ROOT / "local" / "formal")
     policy = probe()
     scenarios = ("safe", "reconnect") if args.scenario == "safe" else (args.scenario,)
     for scenario in scenarios:

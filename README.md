@@ -178,6 +178,7 @@ cd app && xcodebuild test -project Term.xcodeproj -scheme Term \
   -destination 'platform=iOS Simulator,name=<simulator name>'
 python3 formal/mosh-resume.py              # TLA+ models, about 20 s
 python3 formal/mosh-fragment.py fallback   # property tests, about 2 s (25 s on a cold build)
+python3 formal/external-displays.py        # TLA+ model of Built-in Only, about 95 s
 bun test integrations/omp/term-agent.test.ts # extension lifecycle; needs tmux and python3
 cd relay && npm test                     # Worker runtime, fake APNs, auth, revocation and counter
 python3 -m unittest discover -s integrations/notify/tests -v # host sender, real tmux and local HTTP
@@ -200,7 +201,9 @@ Recordings and per-frame `*-coverage.json` reports go to `local/diagram-scroll`.
 
 `mosh-fragment.py fallback` runs property tests on the real fragment reassembly code: arbitrary bytes never panic, and fragments in any order, duplicated, reassemble to exactly the original. These are sampled checks, not an exhaustive proof. An attempt with Kani timed out.
 
-Both checks were seen to fail on deliberate bugs planted in a scratch copy of the code. The details, bounds and assumptions are in [`.omp/skills`](.omp/skills).
+`external-displays.py` runs a TLA+ model of Screen Host's Built-in Only and All Displays with TLC. It checks that an external display Built-in Only left dark is always in the record file a restarted host reconnects from, through refused switches, a lagging display state, sleep renumbering displays, identical monitors, failed writes and crashes at any point. Like `mosh-resume.py`, it first checks fingerprints of the Swift functions the model describes.
+
+All three checks were seen to fail on deliberate bugs planted in the code and then removed. The details, bounds and assumptions are in [`.omp/skills`](.omp/skills).
 
 `ScreenHostProbe` checks a running host end to end. It only connects through sshd, so forward the host's socket first (`ssh -L /tmp/screen.sock:<home>/.term/screen.sock <mac>`). Then `swift run -c release ScreenHostProbe --socket /tmp/screen.sock --output <folder>` saves a decoded frame of each display. With `--quality` it instead covers both displays with its own full-screen window for about a minute and checks each fixed level's pixel size and bitrate, adaptive stepping down and back up, the pointer's first image and its echo. `--displays off` and `--displays on` switch the external displays as the app's Built-in Only and All Displays do, and print the display list the host reports back. `--displays cycle` watches the built-in display as fold mode does, switches off and on (`--cycles` times, 2 by default), and fails if the built-in display's picture stops after a switch. Screen Host logs each switch, display change and stream start and stop to the unified log under its bundle ID.
 
