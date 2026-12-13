@@ -443,7 +443,7 @@ final class DictationTests: XCTestCase {
       started = true
       MainActor.assumeIsolated { done(nil) }
     }
-    func stop() {}
+    func stop(then finished: @escaping @MainActor @Sendable () -> Void) { MainActor.assumeIsolated { finished() } }
   }
 
   /// Plays `audio` into the microphone as its tap delivers it, 100 ms at a

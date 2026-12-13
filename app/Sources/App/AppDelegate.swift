@@ -7,6 +7,8 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     recordLaunch()
     MicrophoneCapture.waitForSlowAudioServer()
     Dictation.shared.transcribeLeftovers()
+    OnDeviceEngine.follow()
+    HexBench.runIfAsked()
     TerminalView.registerFonts()
     SessionRegistry.shared.restoreSaved()
     PushNotifications.shared.install()

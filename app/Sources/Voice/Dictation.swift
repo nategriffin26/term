@@ -1,4 +1,5 @@
 import AVFoundation
+import HexDictation
 import Network
 import UIKit
 
@@ -18,6 +19,13 @@ protocol DictationTarget: AnyObject {
   func dictationNotice(_ text: String)
   /// Settings › Voice: there is no OpenRouter key yet, or the strip's failure is fixed there.
   func dictationNeedsSettings()
+  /// Takes dictated text with its line breaks (the Improve note); a terminal
+  /// takes one line, so dictation never presses Enter.
+  var dictationKeepsLineBreaks: Bool { get }
+}
+
+extension DictationTarget {
+  var dictationKeepsLineBreaks: Bool { false }
 }
 
 /// Where a terminal's input goes: a tmux session on a host, or, while the
@@ -42,22 +50,26 @@ struct DictationDestination {
 }
 
 /// Voice to text for the Smart Keys mic key. Records from the tap that
-/// starts listening to the tap that stops it, sending nothing meanwhile; then
-/// cuts the clearly silent stretches, sets what is left to one level, cuts it
-/// at pauses into parts of a minute at most, sends it when the speech
-/// classifier hears speech anywhere in it (less any part it is sure holds
-/// none), transcribes the parts two at a time, cleans the recording's text
-/// up when that is on (`DictationCleanup`; the transcript itself when that
-/// fails) and types it once, joined in order. A recording with no speech
-/// types nothing and says so.
-/// Speech is never dropped for a slow or missing network: parts wait on
-/// disk, failed ones keep their place and go again on their own schedule,
-/// when the network returns, on coming back to the app, or on a tap. Text
-/// whose terminal now shows another session goes to the clipboard instead.
+/// starts listening to the tap that stops it, and the buffer being filled
+/// then, sending nothing meanwhile. On this iPhone (Settings › Voice's
+/// default), the recording goes as recorded to Hex's speech model and
+/// cleanup (`HexDictation`). Through OpenRouter, it is cut of its clearly
+/// silent stretches, set to one level, cut at pauses into parts of a minute
+/// at most, sent when the speech classifier hears speech anywhere in it
+/// (less any part it is sure holds none), transcribed two parts at a time,
+/// and cleaned up when that is on (`DictationCleanup`; the transcript itself
+/// when that fails). Either way its text types once, in order with every
+/// other recording's. A recording with no speech types nothing and says so.
+/// Speech is never dropped: it waits on disk until its text is out, and a
+/// part that failed (or a recording the speech model couldn't take yet)
+/// keeps its place and goes again on its own schedule, when the network
+/// returns or the speech model is ready, on coming back to the app, or on a
+/// tap. Text whose terminal now shows another session goes to the clipboard instead.
 @MainActor
 final class Dictation {
-  static let shared = Dictation(transcriber: Dictation.openRouter, cleanup: Dictation.openRouterCleanup,
-                                words: { AppSettings.shared.dictationWords })
+  static let shared = Dictation(transcriber: Dictation.openRouter, cleanup: Dictation.openRouterCleanup, onDevice: {
+    AppSettings.shared.voiceEngine == .onDevice ? AppSettings.shared.dictationPreferences : nil
+  }, words: { AppSettings.shared.dictationWords })
 
   private(set) var state = VoiceState.idle {
     didSet { if state != oldValue { NotificationCenter.default.post(name: .voiceStateChanged, object: self) } }
@@ -73,7 +85,11 @@ final class Dictation {
   private let transcriber: @MainActor () -> Transcriber?
   /// Cleanup as Settings › Voice has it now; nil when it is off.
   private let cleanup: @MainActor () -> DictationCleanup?
-  /// The words to get right, for transcription and cleanup.
+  /// Settings › Voice's style, switches and words for dictation on this iPhone; nil while it has OpenRouter.
+  private let onDevice: @MainActor () -> DictationPreferences?
+  /// Hex's speech model and cleanup.
+  private let engine: OnDeviceDictation
+  /// The words to get right, for OpenRouter's transcription and cleanup.
   private let words: @MainActor () -> [String]
   private let microphone: MicrophoneFactory
   private let startDeadline: Duration
@@ -85,11 +101,17 @@ final class Dictation {
   private var capture: Microphone?
   private var startTimer: Task<Void, Never>?
   private var recording = Recording()
+  /// This listening's on-device preferences, as Settings › Voice had them when it started; nil through OpenRouter.
+  private var preferences: DictationPreferences?
+  /// Stopped recordings whose microphone is still handing over its last buffer, by listening.
+  private var finishing: [Int: Finishing] = [:]
   private var heard = HeardLevels()
   private let gate = SpeechGate()
   private var queue = TranscriptQueue<Destination>()
   /// Stopped recordings the speech classifier is still judging.
   private var judging = 0
+  /// The on-device recording Hex's engine is turning into text; the next waits for it.
+  private var dictating: Task<Void, Never>?
   /// Counts listenings, so a microphone's late answer reaches only its own.
   private var run = 0
   private var path: NWPathMonitor?
@@ -106,16 +128,33 @@ final class Dictation {
   typealias MicrophoneFactory = @MainActor (_ onSamples: @escaping @Sendable ([Float]) -> Void,
                                             _ onFailure: @escaping @MainActor @Sendable () -> Void) -> Microphone
 
+  /// A recording's samples (16 kHz mono) to the text to type, on this iPhone.
+  typealias OnDeviceDictation = @Sendable ([Float], DictationPreferences) async throws -> DictationResult
+
   /// A recording's terminal, and where that terminal's input went when listening started.
   struct Destination {
     weak var view: DictationTarget?
     let place: DictationDestination?
+    /// For the recording's log line; none for speech left from an earlier launch.
+    var timing: DictationTiming?
+    /// How a recording dictated on this iPhone is turned into text; nil through OpenRouter.
+    var preferences: DictationPreferences?
+  }
+
+  /// A stopped listening's recording, until the microphone's last buffer is in.
+  private struct Finishing {
+    var recording: Recording
+    let destination: Destination
+    let preferences: DictationPreferences?
+    let stopped: ContinuousClock.Instant
   }
 
   /// `startDeadline`: how long the microphone may take to start before listening
   /// fails; AudioToolbox's own limit for an audio server that stopped answering.
   init(transcriber: @escaping @MainActor () -> Transcriber?,
        cleanup: @escaping @MainActor () -> DictationCleanup? = { nil },
+       onDevice: @escaping @MainActor () -> DictationPreferences? = { nil },
+       engine: @escaping OnDeviceDictation = { try await HexDictation.dictate($0, preferences: $1) },
        words: @escaping @MainActor () -> [String] = { [] },
        microphone: @escaping MicrophoneFactory = { MicrophoneCapture(onSamples: $0, onFailure: $1) },
        startDeadline: Duration = .seconds(9),
@@ -123,6 +162,8 @@ final class Dictation {
        pasteboard: UIPasteboard = .general) {
     self.transcriber = transcriber
     self.cleanup = cleanup
+    self.onDevice = onDevice
+    self.engine = engine
     self.words = words
     self.microphone = microphone
     self.startDeadline = startDeadline
@@ -194,7 +235,7 @@ final class Dictation {
       DiagnosticLog.record(.voice, "start-declined", "reason=\(isListening ? "listening" : "inactive")")
       return
     }
-    guard transcriber() != nil else {
+    guard onDevice() != nil || transcriber() != nil else {
       DiagnosticLog.record(.voice, "start-declined", "reason=no-key")
       target.dictationNeedsSettings()
       return
@@ -215,19 +256,39 @@ final class Dictation {
     }
   }
 
-  /// Stops listening; what was said is transcribed and typed.
+  /// Stops listening; what was said, up to the buffer the microphone was
+  /// filling, is transcribed and typed.
   func stop() {
     guard let capture else { return }
-    capture.stop()
     self.capture = nil
-    DiagnosticLog.record(.voice, "stopped", "run=\(run) seconds=\(DiagnosticLog.seconds(Double(recording.samples.count) / Double(Recording.sampleRate)))")
     startTimer?.cancel()
     startTimer = nil
-    transcribe(recording, into: destination)
+    let run = run
+    finishing[run] = Finishing(recording: recording, destination: destination, preferences: preferences, stopped: .now)
     recording = Recording()
-    gate.release()
+    preferences = nil
     target = nil
     heard = HeardLevels()
+    update()
+    capture.stop { [weak self] in self?.recorded(run: run) }
+  }
+
+  /// Listening `run`'s microphone handed over its last samples: the recording goes on its way.
+  private func recorded(run: Int) {
+    guard let finish = finishing.removeValue(forKey: run) else { return }
+    let seconds = Double(finish.recording.samples.count) / Double(Recording.sampleRate)
+    DiagnosticLog.record(.voice, "stopped", "run=\(run) seconds=\(DiagnosticLog.seconds(seconds))")
+    var destination = finish.destination
+    destination.timing = DictationTiming(stopped: finish.stopped, audioSeconds: seconds,
+                                         engine: finish.preferences == nil ? "hosted" : "on-device")
+    if let preferences = finish.preferences {
+      destination.preferences = preferences
+      dictate(finish.recording.samples, into: destination)
+    } else {
+      transcribe(finish.recording, into: destination)
+      // The classifier goes once this recording is judged, unless a listening since uses it.
+      if !isListening || self.preferences != nil { gate.release() }
+    }
     update()
   }
 
@@ -243,8 +304,8 @@ final class Dictation {
 
   /// Turns the microphone on into `target`. Listening shows at once; a
   /// microphone that fails, or has not started by `startDeadline`, ends it
-  /// in the strip's failed state. The transcription connection opens
-  /// meanwhile, once per listening, without holding up the microphone.
+  /// in the strip's failed state. Through OpenRouter, the transcription
+  /// connection opens meanwhile, once per listening, without holding up the microphone.
   func listen(into target: DictationTarget) {
     guard !isListening else { return }
     run += 1
@@ -267,10 +328,14 @@ final class Dictation {
     destination = Destination(view: target, place: target.dictationDestination)
     recording = Recording()
     heard = HeardLevels()
-    gate.prepare { [weak self, weak target] loaded in
-      guard !loaded, let self, let target, self.target === target else { return }
-      target.dictationNotice("Speech detection isn't available")
-      stop()
+    preferences = onDevice()
+    if preferences == nil {
+      gate.prepare { [weak self, weak target] loaded in
+        guard !loaded, let self, let target, self.target === target else { return }
+        target.dictationNotice("Speech detection isn't available")
+        stop()
+      }
+      transcriber()?.prewarm()
     }
     capture.start { [weak self] error in
       guard let self, run == self.run, isListening else { return }
@@ -278,7 +343,6 @@ final class Dictation {
       startTimer = nil
       if error != nil { microphoneStopped(run: run) }
     }
-    transcriber()?.prewarm()
     retry(all: true)
   }
 
@@ -292,7 +356,11 @@ final class Dictation {
   }
 
   private func heard(_ samples: [Float], run: Int) {
-    guard run == self.run, isListening else { return }
+    guard run == self.run, isListening else {
+      // The buffer the microphone was filling when listening stopped.
+      _ = finishing[run]?.recording.append(samples)
+      return
+    }
     heard.add(recording.append(samples))
     update()
   }
@@ -306,6 +374,7 @@ final class Dictation {
   private func transcribe(_ recording: Recording, into destination: Destination) {
     guard !recording.loudness.isEmpty else {
       DiagnosticLog.record(.voice, "no-speech", "reason=empty")
+      record(destination.timing)
       return show(.noSpeech)
     }
     judging += 1
@@ -314,9 +383,10 @@ final class Dictation {
       judging -= 1
       DiagnosticLog.record(.voice, parts.isEmpty ? "no-speech" : "judged", "parts=\(parts.count)")
       if parts.isEmpty {
+        record(destination.timing)
         show(.noSpeech)
       } else {
-        let ids = reserve(parts: parts.count, destination)
+        let ids = reserve(parts: parts.count, destination, cleansUp: true)
         for (id, part) in zip(ids, parts) {
           Task.detached(priority: .userInitiated) { [weak self] in
             let audio = try? SpeechAudio.m4a(part[...])
@@ -328,18 +398,85 @@ final class Dictation {
     }
   }
 
+  /// A recording dictated on this iPhone: its samples wait on disk as
+  /// recorded and go to Hex's speech model and cleanup in turn, and its text
+  /// types in order with the rest. An empty one says there was no speech at once.
+  private func dictate(_ samples: [Float], into destination: Destination) {
+    guard !samples.isEmpty else {
+      DiagnosticLog.record(.voice, "no-speech", "reason=empty")
+      record(destination.timing)
+      return show(.noSpeech)
+    }
+    let id = reserve(parts: 1, destination, cleansUp: false)[0]
+    let spool = spool
+    Task.detached(priority: .userInitiated) { [weak self] in
+      let file = try? spool.write(samples: samples, id: id)
+      await self?.spooled(id, file)
+    }
+  }
+
+  /// A spooled on-device recording to Hex's engine, after the one before
+  /// it: Parakeet takes one at a time, and a second sent meanwhile would go
+  /// to Apple Speech. One the engine can't turn into text keeps its place
+  /// and goes again by itself, once the speech model is ready, or on a tap.
+  private func dictate(_ request: TranscriptQueue<Destination>.Request) {
+    let preferences = queue.entries.first { $0.id == request.id }?.target.preferences ?? onDevice() ?? DictationPreferences()
+    let engine = engine
+    let previous = dictating
+    dictating = Task.detached(priority: .userInitiated) { [weak self] in
+      await previous?.value
+      let samples: [Float]
+      do {
+        samples = try SpeechSpool.samples(at: request.audio)
+      } catch {
+        await self?.failed(request.id, TranscriptionFailure(problem: .other("The recording is gone"), retriesByItself: false))
+        return
+      }
+      do {
+        let result = try await engine(samples, preferences)
+        await self?.dictated(request.id, result)
+      } catch {
+        // Apple Speech can't run while Parakeet isn't ready (its model won't install yet).
+        await self?.failed(request.id, TranscriptionFailure(problem: .other(error.localizedDescription), retriesByItself: true))
+      }
+    }
+  }
+
+  private func dictated(_ id: Int, _ result: DictationResult) {
+    let timing = queue.entries.first { $0.id == id }?.target.timing
+    timing?.engine = result.engine.rawValue
+    timing?.transcribe = result.transcribeSeconds
+    timing?.cleanup = result.cleanupSeconds
+    timing?.tagger = result.taggerRan
+    let text = DictatedText.lines(result.text)
+    if text.isEmpty {
+      DiagnosticLog.record(.voice, "no-speech", "reason=no-words")
+      record(timing)
+      show(.noSpeech)
+    }
+    output(queue.complete(id, dictated: text))
+    sendReady()
+    update()
+  }
+
+  /// Hex's speech model became ready: on-device recordings held by a failure go again.
+  func engineReady() {
+    retry(all: false)
+  }
+
   private func encoded(_ id: Int, _ audio: Data?) {
     if let audio { send(audio, for: id) } else { spooled(id, nil) }
   }
 
   /// Holds a place in order for a recording of `parts` parts said into `target` now; returns the parts' ids.
   func reserve(parts: Int, for target: DictationTarget) -> [Int] {
-    reserve(parts: parts, Destination(view: target, place: target.dictationDestination))
+    reserve(parts: parts, Destination(view: target, place: target.dictationDestination), cleansUp: true)
   }
 
-  private func reserve(parts: Int, _ destination: Destination) -> [Int] {
+  /// `cleansUp`: a recording sent through OpenRouter, whose text goes through `DictationCleanup`.
+  private func reserve(parts: Int, _ destination: Destination, cleansUp: Bool) -> [Int] {
     watchNetwork()
-    let ids = queue.reserve(parts: parts, target: destination, cleansUp: true)
+    let ids = queue.reserve(parts: parts, target: destination, cleansUp: cleansUp)
     update()
     return ids
   }
@@ -364,45 +501,60 @@ final class Dictation {
     update()
   }
 
-  /// Speech said before the app last quit: each file transcribed in order
-  /// and copied to the clipboard, never typed (where it was said is gone).
+  /// Speech said before the app last quit: each file turned into text in
+  /// order (on this iPhone or through OpenRouter, as it was recorded) and
+  /// copied to the clipboard, never typed (where it was said is gone).
   func transcribeLeftovers() {
     let files = spool.leftovers()
     guard !files.isEmpty else { return }
     for file in files {
-      for id in reserve(parts: 1, Destination(view: nil, place: nil)) { queue.setAudio(file, for: id) }
+      let cleansUp = file.pathExtension != SpeechSpool.samples
+      for id in reserve(parts: 1, Destination(view: nil, place: nil), cleansUp: cleansUp) { queue.setAudio(file, for: id) }
     }
     resend()
   }
 
-  /// Sends spooled parts, earliest first, while a request slot is free.
+  /// Sends spooled speech, earliest first, while a request slot is free: a
+  /// recording dictated on this iPhone to Hex's engine, a part to OpenRouter.
   private func sendReady() {
-    guard let transcriber = transcriber() else {
-      while case let requests = queue.send(), !requests.isEmpty {
-        for request in requests {
-          queue.fail(request.id, TranscriptionFailure(problem: .badKey, retriesByItself: false), at: .now)
-        }
-      }
-      return
-    }
+    let transcriber = transcriber()
     let vocabulary = DictationWords.bounded(words())
-    for request in queue.send() {
-      Task { [weak self] in
-        let start = ProcessInfo.processInfo.systemUptime
-        do throws(TranscriptionFailure) {
-          let transcript = try await transcriber.transcribe(request.audio, words: vocabulary) { [weak self] in
-            Task { @MainActor in self?.waiting(request.id) }
+    var requests = queue.send()
+    while !requests.isEmpty {
+      var freed = false
+      for request in requests {
+        if request.audio.pathExtension == SpeechSpool.samples {
+          dictate(request)
+          continue
+        }
+        guard let transcriber else {
+          queue.fail(request.id, TranscriptionFailure(problem: .badKey, retriesByItself: false), at: .now)
+          freed = true
+          continue
+        }
+        Task { [weak self] in
+          let start = ProcessInfo.processInfo.systemUptime
+          do throws(TranscriptionFailure) {
+            let transcript = try await transcriber.transcribe(request.audio, words: vocabulary) { [weak self] in
+              Task { @MainActor in self?.waiting(request.id) }
+            }
+            DiagnosticLog.record(.voice, "transcribed",
+              "part=\(request.id) seconds=\(DiagnosticLog.seconds(ProcessInfo.processInfo.systemUptime - start)) "
+                + "characters=\(transcript.text.count) model=\(transcript.model) bytes=\(transcript.bytes) "
+                + "ms=\(transcript.milliseconds) status=\(transcript.status)"
+                + (transcript.provider.map { " provider=\(DiagnosticLog.name($0))" } ?? ""))
+            if let timing = self?.queue.entries.first(where: { $0.id == request.id })?.target.timing {
+              timing.engine = "hosted:\(transcript.model)"
+              timing.transcribe += ProcessInfo.processInfo.systemUptime - start
+            }
+            self?.finished(request.id, transcript.text)
+          } catch {
+            self?.failed(request.id, error)
           }
-          DiagnosticLog.record(.voice, "transcribed",
-            "part=\(request.id) seconds=\(DiagnosticLog.seconds(ProcessInfo.processInfo.systemUptime - start)) "
-              + "characters=\(transcript.text.count) model=\(transcript.model) bytes=\(transcript.bytes) "
-              + "ms=\(transcript.milliseconds) status=\(transcript.status)"
-              + (transcript.provider.map { " provider=\(DiagnosticLog.name($0))" } ?? ""))
-          self?.finished(request.id, transcript.text)
-        } catch {
-          self?.failed(request.id, error)
         }
       }
+      // Parts failed for want of a key free their slots for the next.
+      requests = freed ? queue.send() : []
     }
   }
 
@@ -441,6 +593,7 @@ final class Dictation {
     DiagnosticLog.record(.voice, "cleanup",
       "status=\(result.status.rawValue) ms=\(Int(time / .milliseconds(1))) model=\(DictationCleanup.model) "
         + "words-in=\(DictationCleanup.words(item.text)) words-out=\(DictationCleanup.words(result.text))")
+    queue.entries.first { $0.recording == item.recording }?.target.timing?.cleanup = time / .seconds(1)
     output(queue.cleaned(item.recording, text: result.text))
   }
 
@@ -474,17 +627,29 @@ final class Dictation {
   }
 
   /// Types each recording's text into its terminal while that terminal's
-  /// input still goes where it went when listening started; copies it otherwise.
+  /// input still goes where it went when listening started (one line unless
+  /// it keeps line breaks); copies it otherwise.
   private func output(_ ready: [TranscriptQueue<Destination>.Typed]) {
     for typed in ready {
       if let view = typed.target.view, let place = typed.target.place, place.admits(view.dictationDestination) {
         DiagnosticLog.record(.voice, "typed")
-        view.typeDictation(typed.text)
+        view.typeDictation(view.dictationKeepsLineBreaks ? typed.text : DictatedText.clean(typed.text))
       } else {
         DiagnosticLog.record(.voice, "copied", "reason=\(typed.target.view == nil ? "no-terminal" : "destination-changed")")
         copy(typed.text)
       }
+      record(typed.target.timing)
     }
+  }
+
+  /// A recording's one log line, as its text goes out or none was heard
+  /// (never the text): from the stop tap to then, and where the time went.
+  private func record(_ timing: DictationTiming?) {
+    guard let timing else { return }
+    let s = DiagnosticLog.seconds
+    DiagnosticLog.record(.voice, "dictation",
+      "engine=\(timing.engine) audio_s=\(s(timing.audioSeconds)) stop_to_text_s=\(s((.now - timing.stopped) / .seconds(1))) "
+        + "transcribe_s=\(s(timing.transcribe)) cleanup_s=\(s(timing.cleanup)) tagger=\(timing.tagger ? 1 : 0)")
   }
 
   private func copy(_ text: String) {
@@ -578,17 +743,19 @@ final class Dictation {
         update()
       }
     }
-    let busy = !queue.isEmpty || judging > 0
+    // Stopped recordings not in the queue yet: the last buffer or the classifier is still to come.
+    let arriving = judging + finishing.count
+    let busy = !queue.isEmpty || arriving > 0
     if isListening {
       state = .listening(heard)
     } else if let problem = queue.problem {
       state = .failed(queued: queue.count, problem: problem)
     } else if microphoneFailed {
       state = .microphoneUnavailable
-    } else if busy, judging == 0, queue.cleaningCount == queue.count {
+    } else if busy, arriving == 0, queue.cleaningCount == queue.count {
       state = .cleaningUp(pending: queue.count)
     } else if busy {
-      state = .transcribing(pending: queue.count + judging)
+      state = .transcribing(pending: queue.count + arriving)
     } else {
       state = .idle
     }
@@ -605,5 +772,25 @@ final class Dictation {
         }
       }
     }
+  }
+}
+
+/// A recording's way from the stop tap to its text, for its one log line.
+@MainActor
+final class DictationTiming {
+  let stopped: ContinuousClock.Instant
+  let audioSeconds: Double
+  /// `parakeetV2`, `appleSpeech` or `hosted:<model>`.
+  var engine: String
+  /// The speech model's seconds (OpenRouter: its requests', added up).
+  var transcribe = 0.0
+  var cleanup = 0.0
+  /// Hex's cleanup tagger ran.
+  var tagger = false
+
+  init(stopped: ContinuousClock.Instant, audioSeconds: Double, engine: String) {
+    self.stopped = stopped
+    self.audioSeconds = audioSeconds
+    self.engine = engine
   }
 }

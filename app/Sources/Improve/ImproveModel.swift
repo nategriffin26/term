@@ -103,6 +103,9 @@ extension ImproveModel: DictationTarget {
     note += DictatedText.typed(text, continuing: note.last.map { !$0.isWhitespace } ?? false)
   }
 
+  /// A note takes on-device dictation's lists and paragraphs as said.
+  var dictationKeepsLineBreaks: Bool { true }
+
   func dictationNotice(_ text: String) {
     voiceNotice = text
     noticeTimer?.cancel()

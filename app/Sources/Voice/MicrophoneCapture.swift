@@ -1,4 +1,5 @@
 import AVFoundation
+import HexDictation
 import Synchronization
 
 /// What `Dictation` listens with. Called on the main thread.
@@ -7,8 +8,10 @@ protocol Microphone: AnyObject {
   /// once samples will flow, or the error. It may take long, or never come,
   /// while the audio server is slow to answer; it never comes after `stop`.
   func start(_ done: @escaping @MainActor @Sendable (Error?) -> Void)
-  /// Turns it off, without waiting for a start in progress.
-  func stop()
+  /// Turns it off once the buffer it is filling is delivered (the words said
+  /// up to the stop), without waiting for a start in progress; `finished`
+  /// comes on the main actor after the last samples.
+  func stop(then finished: @escaping @MainActor @Sendable () -> Void)
 }
 
 /// The audio calls that turn the microphone on, each of which can wait long
@@ -25,7 +28,8 @@ protocol AudioInput: AnyObject {
 /// engine included, runs on one serial queue, never the main thread, so it
 /// all falls inside `Dictation`'s start deadline. Stopping does not wait
 /// for a start held up in a slow call: that start runs no further step and
-/// gives the microphone back as soon as the call returns. One start per capture.
+/// gives the microphone back as soon as the call returns. Stopping while
+/// samples flow waits for the buffer being filled (`LastBuffer`). One start per capture.
 final class MicrophoneCapture: Microphone, @unchecked Sendable {
   static let queue = DispatchQueue(label: "MicrophoneCapture", qos: .userInitiated)
 
@@ -42,21 +46,29 @@ final class MicrophoneCapture: Microphone, @unchecked Sendable {
   /// Touched only on `queue`.
   private let input: AudioInput
   private let stopped = Atomic<Bool>(false)
+  private let lastBuffer: LastBuffer
 
   /// `onFailure`: listening stopped by itself (the input could not restart after a route change).
   convenience init(onSamples: @escaping @Sendable ([Float]) -> Void, onFailure: @escaping @MainActor @Sendable () -> Void) {
+    let lastBuffer = LastBuffer()
+    let deliver: @Sendable ([Float]) -> Void = { samples in
+      onSamples(samples)
+      lastBuffer.delivered()
+    }
     #if targetEnvironment(simulator)
     // Simulator runs play a file in place of the Mac's microphone (SIMCTL_CHILD_TERM_VOICE_FILE).
     if let path = ProcessInfo.processInfo.environment["TERM_VOICE_FILE"] {
-      self.init(input: FileInput(url: URL(filePath: path), onSamples: onSamples))
+      self.init(input: FileInput(url: URL(filePath: path), onSamples: deliver), lastBuffer: lastBuffer)
       return
     }
     #endif
-    self.init(input: EngineInput(onSamples: onSamples, onFailure: onFailure))
+    self.init(input: EngineInput(onSamples: deliver, onFailure: onFailure), lastBuffer: lastBuffer)
   }
 
-  init(input: AudioInput) {
+  /// `lastBuffer` hears of each buffer `input` delivers.
+  init(input: AudioInput, lastBuffer: LastBuffer = LastBuffer()) {
     self.input = input
+    self.lastBuffer = lastBuffer
   }
 
   func start(_ done: @escaping @MainActor @Sendable (Error?) -> Void) {
@@ -80,9 +92,55 @@ final class MicrophoneCapture: Microphone, @unchecked Sendable {
     }
   }
 
-  func stop() {
+  func stop(then finished: @escaping @MainActor @Sendable () -> Void) {
     stopped.store(true, ordering: .releasing)
-    Self.queue.async { [self] in input.release() }
+    lastBuffer.wait { [self] in
+      Self.queue.async { [self] in input.release() }
+      DispatchQueue.main.async { MainActor.assumeIsolated { finished() } }
+    }
+  }
+}
+
+/// The buffer the input is filling when listening stops holds the last
+/// words said before the stop tap: a stop waits for it rather than throwing
+/// it away with the tap (Hex's "Done retains the final buffer").
+final class LastBuffer: Sendable {
+  /// The longest a stop waits: a 100 ms tap buffer and some slack, for an
+  /// input that went quiet (an interruption took it).
+  static let limit = DispatchTimeInterval.milliseconds(150)
+
+  private struct State {
+    var flowing = false
+    var waiting: (@Sendable () -> Void)?
+  }
+
+  private let state = Mutex(State())
+
+  /// A buffer's samples went to their listener.
+  func delivered() {
+    let waiting = state.withLock { state in
+      state.flowing = true
+      defer { state.waiting = nil }
+      return state.waiting
+    }
+    waiting?()
+  }
+
+  /// Runs `done` once the next buffer is delivered, or after `limit`; at
+  /// once when none has flowed (a start still in progress has heard nothing).
+  func wait(then done: @escaping @Sendable () -> Void) {
+    let flowing = state.withLock { state in
+      if state.flowing { state.waiting = done }
+      return state.flowing
+    }
+    guard flowing else { return done() }
+    DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + Self.limit) { [self] in
+      let waiting = state.withLock { state in
+        defer { state.waiting = nil }
+        return state.waiting
+      }
+      waiting?()
+    }
   }
 }
 
@@ -115,7 +173,10 @@ extension MicrophoneCapture {
   }
 }
 
-/// The real microphone: the shared audio session, and an engine tapping its input.
+/// The real microphone: Hex's dictation session (it mixes with what is
+/// playing, keeps Bluetooth headphones playing at full quality, and records
+/// from a wired, USB or CarPlay microphone, else the iPhone's), and an
+/// engine tapping its input.
 private final class EngineInput: AudioInput, @unchecked Sendable {
   private let onSamples: @Sendable ([Float]) -> Void
   private let onFailure: @MainActor @Sendable () -> Void
@@ -134,11 +195,7 @@ private final class EngineInput: AudioInput, @unchecked Sendable {
     [
       { self.engine = AVAudioEngine() },
       {
-        try AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .default,
-                                                        options: [.defaultToSpeaker, .allowBluetoothHFP])
-      },
-      {
-        try AVAudioSession.sharedInstance().setActive(true)
+        try DictationAudioSession.begin()
         self.active = true
       },
       { try self.installTap() },
@@ -160,7 +217,7 @@ private final class EngineInput: AudioInput, @unchecked Sendable {
     tapped = false
     engine?.stop()
     engine = nil
-    if active { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
+    if active { DictationAudioSession.end() }
     active = false
   }
 

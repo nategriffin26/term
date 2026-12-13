@@ -193,6 +193,14 @@ struct TranscriptQueue<Target> {
     return popReady()
   }
 
+  /// On-device dictation's text, final as it is (its line breaks kept for a
+  /// target that takes them): returns every recording now ready to type, in order.
+  mutating func complete(_ id: Int, dictated text: String) -> [Typed] {
+    guard let i = index(id) else { return [] }
+    entries[i].status = .done(text)
+    return popReady()
+  }
+
   /// Recordings that clean up and whose parts are all back, each handed out once.
   mutating func takeCleanups() -> [Cleanup] {
     var cleanups: [Cleanup] = []
@@ -332,6 +340,15 @@ enum DictatedText {
       out.unicodeScalars.append(scalar)
     }
     return out
+  }
+
+  /// Printable text that keeps its line breaks (on-device dictation's lists
+  /// and paragraphs): each line as `clean` makes it, blank lines at either end dropped.
+  static func lines(_ text: String) -> String {
+    text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+      .map { clean(String($0)) }
+      .joined(separator: "\n")
+      .trimmingCharacters(in: .newlines)
   }
 
   /// With English fixed, a reply mostly in another script (Cyrillic,

@@ -15,9 +15,10 @@ final class MicrophoneStartTests: XCTestCase {
     private var stopped = false
 
     func start(_ done: @escaping @MainActor @Sendable (Error?) -> Void) { self.done = done }
-    func stop() {
+    func stop(then finished: @escaping @MainActor @Sendable () -> Void) {
       stopped = true
       on = false
+      MainActor.assumeIsolated { finished() }
     }
 
     /// The start finishing, as MicrophoneCapture's queue does it: a stop asked for meanwhile still runs after.
@@ -205,7 +206,7 @@ final class MicrophoneCaptureTests: XCTestCase {
     await fulfillment(of: [started], timeout: 2)
     XCTAssertEqual(input.ran, [0, 1, 2, 3, 4])
     XCTAssertEqual(input.onMain, [false, false, false, false, false])
-    capture.stop()
+    capture.stop {}
     MicrophoneCapture.queue.sync {}
     XCTAssertEqual(input.released, 1)
   }
@@ -219,7 +220,7 @@ final class MicrophoneCaptureTests: XCTestCase {
     capture.start { _ in XCTFail("a stopped start answered") }
     XCTAssertEqual(input.reached.wait(timeout: .now() + 2), .success)
     let asked = ContinuousClock.now
-    capture.stop()
+    capture.stop {}
     XCTAssertLessThan(ContinuousClock.now - asked, .milliseconds(50), "stop waited for the hung call")
     XCTAssertEqual(input.released, 0)
     input.resume.signal()

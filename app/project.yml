@@ -26,6 +26,9 @@ packages:
   cmark-gfm:
     url: https://github.com/swiftlang/swift-cmark
     exactVersion: 0.9.0
+  # Hex's on-device dictation and cleanup (anomalyco/hex, MIT; packages/HexDictation/NOTICE.md).
+  HexDictation:
+    path: ../packages/HexDictation
 targets:
   Term:
     type: application
@@ -68,7 +71,7 @@ targets:
           - $(PRODUCT_BUNDLE_IDENTIFIER).window
         NSLocalNetworkUsageDescription: Term connects to your computers on this network over SSH and mosh, so you can use their terminals and files from your phone.
         NSCameraUsageDescription: Term uploads photos and videos you take to your computer.
-        NSMicrophoneUsageDescription: When you dictate, Term sends your voice to OpenRouter with your own key and types the text into the terminal. Videos you take also record sound.
+        NSMicrophoneUsageDescription: When you dictate, Term turns your voice into text on this iPhone, or through OpenRouter with your own key if you choose that in Settings › Voice, and types it into the terminal. Videos you take also record sound.
         NSPhotoLibraryAddUsageDescription: Term saves diagrams you share to your photo library.
         NSFaceIDUsageDescription: Term confirms it's you before typing your saved Mac password or unlocking, locking or darkening your Mac.
         # Export compliance: SSH and mosh use only standard, published cryptography, built from this
@@ -145,6 +148,9 @@ targets:
           - TreeSitterTSXRunestone
           - TreeSitterTypeScriptRunestone
           - TreeSitterYAMLRunestone
+      - package: HexDictation
+        products:
+          - HexDictation
       - package: cmark-gfm
         products:
           - cmark-gfm

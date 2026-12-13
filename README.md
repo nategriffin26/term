@@ -253,6 +253,7 @@ docs/                   README images
 - [Pele](https://github.com/obsidianmd/pele) lays out the Mermaid diagrams omp prints, in JavaScriptCore (MIT; license in [`app/Resources/Diagrams`](app/Resources/Diagrams)).
 - [resvg](https://github.com/linebender/resvg) rasterizes the diagrams Term draws (Apache-2.0 OR MIT).
 - [swift-cmark](https://github.com/swiftlang/swift-cmark) for Markdown (BSD-2-Clause).
+- [Hex](https://github.com/anomalyco/hex) for on-device dictation and its cleanup, ported in [`packages/HexDictation`](packages/HexDictation) (MIT, © 2026 Christopher Langton; notices in [`NOTICE.md`](packages/HexDictation/NOTICE.md)), with NVIDIA's [Parakeet TDT 0.6B v2](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2) (CC BY 4.0) through [FluidAudio](https://github.com/FluidInference/FluidAudio) (Apache-2.0).
 - [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) and [Iosevka](https://github.com/be5invis/Iosevka) as patched by [Nerd Fonts](https://www.nerdfonts.com) (SIL OFL 1.1; licenses in [`app/Resources/Fonts`](app/Resources/Fonts)).
 - [iTerm2-Color-Schemes](https://github.com/mbadolato/iTerm2-Color-Schemes) for the terminal themes, in Ghostty's format (MIT; license in [`app/Resources/Themes`](app/Resources/Themes)).
 

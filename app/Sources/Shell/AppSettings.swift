@@ -1,4 +1,5 @@
 import Foundation
+import HexDictation
 import Observation
 
 extension Notification.Name {
@@ -61,12 +62,23 @@ final class AppSettings {
   var textSize: TextSize { didSet { store(textSize.rawValue, "textSize") } }
   /// Light taps on Smart Keys, switches and swipe actions.
   var haptics: Bool { didSet { store(haptics, "haptics") } }
+  /// Where dictation turns speech into text (Settings › Voice).
+  var voiceEngine: VoiceEngine { didSet { store(voiceEngine.rawValue, "voiceEngine") } }
   /// The OpenRouter model dictation transcribes with (Settings › Voice).
   var voiceModel: String { didSet { store(voiceModel, "voiceModel") } }
-  /// Dictation goes through `DictationCleanup` before it is typed (Settings › Voice).
+  /// Dictation through OpenRouter goes through `DictationCleanup` before it is typed (Settings › Voice).
   var cleansUpDictation: Bool { didSet { store(cleansUpDictation, "cleansUpDictation") } }
   /// Words dictation spells exactly as written here, for transcription and cleanup (Settings › Voice).
   var dictationWords: [String] { didSet { store(dictationWords, "dictationWords") } }
+  // On-device dictation's style and switches (Settings › Voice): Hex's, with Hex's defaults.
+  var dictationStyle: DictationStyle { didSet { store(dictationStyle.rawValue, "dictationStyle") } }
+  var formatsLists: Bool { didSet { store(formatsLists, "dictationFormatsLists") } }
+  var spokenPunctuation: Bool { didSet { store(spokenPunctuation, "dictationSpokenPunctuation") } }
+  var numbersAsDigits: Bool { didSet { store(numbersAsDigits, "dictationNumbersAsDigits") } }
+  /// Hex's cleanup tagger ("Clean up what I say").
+  var cleansUpOnDevice: Bool { didSet { store(cleansUpOnDevice, "dictationCleansUpOnDevice") } }
+  var lowercasesDictation: Bool { didSet { store(lowercasesDictation, "dictationLowercase") } }
+  var endsWithPeriod: Bool { didSet { store(endsWithPeriod, "dictationEndsWithPeriod") } }
   /// Whether the Keychain holds an OpenRouter key; set it through `setOpenRouterKey`.
   private(set) var hasOpenRouterKey: Bool
 
@@ -96,12 +108,21 @@ final class AppSettings {
     glassStyle = defaults.string(forKey: "glassStyle").flatMap(GlassStyle.init(rawValue:)) ?? .tinted
     textSize = defaults.string(forKey: "textSize").flatMap(TextSize.init(rawValue:)) ?? .standard
     haptics = (defaults.object(forKey: "haptics") as? Bool) ?? true
+    voiceEngine = defaults.string(forKey: "voiceEngine").flatMap(VoiceEngine.init(rawValue:)) ?? .onDevice
     let storedModel = defaults.string(forKey: "voiceModel").flatMap { $0.isEmpty ? nil : $0 }
     let model = storedModel.flatMap { VoiceModel.isRetired($0) ? nil : $0 } ?? VoiceModel.recommended.id
     if let storedModel, storedModel != model { defaults.set(model, forKey: "voiceModel") }
     voiceModel = model
     cleansUpDictation = (defaults.object(forKey: "cleansUpDictation") as? Bool) ?? true
     dictationWords = defaults.stringArray(forKey: "dictationWords") ?? []
+    let hex = DictationPreferences()
+    dictationStyle = defaults.string(forKey: "dictationStyle").flatMap(DictationStyle.init(rawValue:)) ?? hex.style
+    formatsLists = (defaults.object(forKey: "dictationFormatsLists") as? Bool) ?? hex.formatLists
+    spokenPunctuation = (defaults.object(forKey: "dictationSpokenPunctuation") as? Bool) ?? hex.spokenPunctuation
+    numbersAsDigits = (defaults.object(forKey: "dictationNumbersAsDigits") as? Bool) ?? hex.numbersAsDigits
+    cleansUpOnDevice = (defaults.object(forKey: "dictationCleansUpOnDevice") as? Bool) ?? hex.cleanUp
+    lowercasesDictation = (defaults.object(forKey: "dictationLowercase") as? Bool) ?? hex.lowercase
+    endsWithPeriod = (defaults.object(forKey: "dictationEndsWithPeriod") as? Bool) ?? hex.endsWithPeriod
     hasOpenRouterKey = Keychain.openRouterKey()?.isEmpty == false
     refreshAppTheme()
   }
@@ -110,6 +131,14 @@ final class AppSettings {
   func setOpenRouterKey(_ key: String) {
     Keychain.setOpenRouterKey(key)
     hasOpenRouterKey = !key.isEmpty
+  }
+
+  /// What on-device dictation does with the speech model's text: the style
+  /// and switches above, and the words to get right as Hex's vocabulary.
+  var dictationPreferences: DictationPreferences {
+    DictationPreferences(style: dictationStyle, formatLists: formatsLists, spokenPunctuation: spokenPunctuation,
+                         numbersAsDigits: numbersAsDigits, cleanUp: cleansUpOnDevice, vocabulary: dictationWords,
+                         lowercase: lowercasesDictation, endsWithPeriod: endsWithPeriod)
   }
 
   var theme: Theme { Theme.named(themeName) }
@@ -142,6 +171,14 @@ final class AppSettings {
     defaults.removeObject(forKey: key)
     NotificationCenter.default.post(name: .termSettingsChanged, object: self)
   }
+}
+
+/// Where dictation turns speech into text.
+enum VoiceEngine: String, CaseIterable, Sendable {
+  /// Hex's speech model and cleanup on this iPhone: Parakeet, or Apple Speech until Parakeet is ready.
+  case onDevice = "on-device"
+  /// OpenRouter with the user's key, model and cleanup.
+  case openRouter = "openrouter"
 }
 
 enum CursorShape: String, CaseIterable, Sendable {

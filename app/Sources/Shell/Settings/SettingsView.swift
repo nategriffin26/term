@@ -290,7 +290,9 @@ struct AboutView: View {
         }
         ListSection("Licenses") {
           Text("JetBrains Mono, Iosevka: SIL Open Font License 1.1. Nerd Fonts glyphs: MIT and OFL. Ghostty: MIT. "
-            + "Terminal themes: iTerm2-Color-Schemes (Mark Badolato and contributors), MIT; each theme belongs to its author.")
+            + "Terminal themes: iTerm2-Color-Schemes (Mark Badolato and contributors), MIT; each theme belongs to its author. "
+            + "On-device dictation: Hex (© 2026 Christopher Langton), MIT; its cleanup tagger, Apache 2.0. "
+            + "Parakeet TDT 0.6B v2 by NVIDIA: CC BY 4.0. FluidAudio: Apache 2.0.")
             .font(Chrome.font(.secondary))
             .foregroundStyle(Chrome.muted)
             .padding(.vertical, Chrome.Space.m)

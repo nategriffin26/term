@@ -87,6 +87,10 @@ final class KeyboardHandoffTests: XCTestCase {
     try await settle()
     probe.stop()
     let terminal = try XCTUnwrap(space.focusedTab?.view)
+    // The OpenRouter key's field, at the top of Settings › Voice with that engine.
+    let engine = AppSettings.shared.voiceEngine
+    AppSettings.shared.voiceEngine = .openRouter
+    addTeardownBlock { @MainActor in AppSettings.shared.voiceEngine = engine }
     space.menu.settingsStart = .voice
     space.openMenu(.settings)
     try await settle()
