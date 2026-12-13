@@ -17,8 +17,9 @@ final class RealEngineTests: XCTestCase {
         try XCTSkipUnless(installed, "Apple Speech's en-US model isn't on this Mac")
         let apple = AppleSpeechTranscriber()
         try await apple.prepare()
-        let text = try await apple.transcribe(try speech("Dictation goes straight into the terminal on my phone."), hints: ["Quillbrook"])
-        XCTAssertTrue(text.lowercased().contains("terminal on my phone"), text)
+        let heard = try await apple.transcribe(try speech("Dictation goes straight into the terminal on my phone."), hints: ["Quillbrook"])
+        XCTAssertTrue(heard.text.lowercased().contains("terminal on my phone"), heard.text)
+        assertTimed(heard.words, spelling: heard.text)
     }
 
     /// Speech `say` writes to a file (nothing plays): downloaded V2 loads on the Neural Engine,
@@ -52,6 +53,7 @@ final class RealEngineTests: XCTestCase {
         let result = try await dictation.dictate(samples, preferences: DictationPreferences(style: .verbatim, cleanUp: false))
         XCTAssertEqual(result.engine, .parakeetV2)
         XCTAssertTrue(result.heard.lowercased().contains("terminal on my phone"), result.heard)
+        assertTimed(result.words, spelling: result.heard)
         let appleCalls = await apple.calls
         XCTAssertEqual(appleCalls, 0)
 
@@ -59,6 +61,18 @@ final class RealEngineTests: XCTestCase {
         let unloaded = await dictation.status()
         XCTAssertEqual(unloaded.speechModel, .downloaded)
         XCTAssertEqual(unloaded.engine, .appleSpeech)
+    }
+
+    /// The words are `text`'s words, in order, each after the one before it and inside the audio.
+    private func assertTimed(_ words: [DictationWord], spelling text: String) {
+        XCTAssertEqual(words.map(\.text).joined(separator: " "), text.split(separator: " ").joined(separator: " "))
+        var previousStart = 0.0
+        for word in words {
+            XCTAssertGreaterThanOrEqual(word.start, previousStart, "\(word)")
+            XCTAssertGreaterThanOrEqual(word.end, word.start, "\(word)")
+            previousStart = word.start
+        }
+        XCTAssertLessThan(words.last?.end ?? 0, 8, "a three-second sentence")
     }
 
     /// `text` spoken by `say` into a 16 kHz mono file, as samples.

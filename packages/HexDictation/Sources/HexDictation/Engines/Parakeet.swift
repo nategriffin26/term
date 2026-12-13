@@ -4,9 +4,9 @@ import Darwin
 import FluidAudio
 import Foundation
 
-/// A loaded Parakeet: 16 kHz mono samples to its text.
+/// A loaded Parakeet: 16 kHz mono samples to its text and each word's time.
 protocol ParakeetRecognizer: Sendable {
-    func transcribe(_ samples: [Float]) async throws -> String
+    func transcribe(_ samples: [Float]) async throws -> Recognition
     func release() async
 }
 
@@ -249,10 +249,15 @@ enum FluidParakeet {
 private struct TdtRecognizer: ParakeetRecognizer {
     let manager: AsrManager
 
-    func transcribe(_ samples: [Float]) async throws -> String {
+    func transcribe(_ samples: [Float]) async throws -> Recognition {
         let layers = await manager.decoderLayerCount
         var state = TdtDecoderState.make(decoderLayers: layers)
-        return try await manager.transcribe(samples, decoderState: &state).text
+        let result = try await manager.transcribe(samples, decoderState: &state)
+        // The token timings are SentencePiece pieces; FluidAudio writes their boundary marker as a leading space.
+        let pieces = (result.tokenTimings ?? []).map {
+            SpokenWords.Piece(text: $0.token, start: $0.startTime, end: $0.endTime)
+        }
+        return Recognition(text: result.text, words: SpokenWords.merge(pieces))
     }
 
     func release() async {

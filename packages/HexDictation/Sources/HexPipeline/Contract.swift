@@ -75,12 +75,29 @@ public enum SpeechEngineKind: String, Codable, Sendable {
     }
 }
 
+/// One word the speech model wrote, with where it sits in the audio.
+public struct DictationWord: Sendable, Equatable, Codable {
+    /// As the speech model wrote it, punctuation attached ("phone.").
+    public var text: String
+    /// Seconds from the first sample.
+    public var start: Double
+    public var end: Double
+
+    public init(text: String, start: Double, end: Double) {
+        self.text = text
+        self.start = start
+        self.end = end
+    }
+}
+
 /// One dictation's text and where its time went.
 public struct DictationResult: Sendable, Equatable {
     /// What to insert.
     public var text: String
     /// What the speech model wrote.
     public var heard: String
+    /// Each word of `heard` with its time in the audio, in order; empty when nothing was heard.
+    public var words: [DictationWord]
     public var engine: SpeechEngineKind
     /// Speech model time, from samples to its text.
     public var transcribeSeconds: Double
@@ -90,11 +107,12 @@ public struct DictationResult: Sendable, Equatable {
     public var taggerRan: Bool
 
     public init(
-        text: String, heard: String, engine: SpeechEngineKind,
+        text: String, heard: String, words: [DictationWord] = [], engine: SpeechEngineKind,
         transcribeSeconds: Double, cleanupSeconds: Double, taggerRan: Bool
     ) {
         self.text = text
         self.heard = heard
+        self.words = words
         self.engine = engine
         self.transcribeSeconds = transcribeSeconds
         self.cleanupSeconds = cleanupSeconds

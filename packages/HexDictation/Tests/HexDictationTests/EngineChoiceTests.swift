@@ -20,6 +20,7 @@ final class EngineChoiceTests: XCTestCase {
         let result = try await dictate(dictation)
         XCTAssertEqual(result.engine, .parakeetV2)
         XCTAssertEqual(result.heard, "parakeet words")
+        XCTAssertEqual(result.words, timedWords("parakeet words"), "the engine's word times reach the result")
         XCTAssertEqual(world.parakeet.loads, 1)
         XCTAssertEqual(world.parakeet.downloads, 0, "already on the device")
     }
@@ -34,6 +35,7 @@ final class EngineChoiceTests: XCTestCase {
         let during = try await dictate(dictation)
         XCTAssertEqual(during.engine, .appleSpeech, "Apple's speech recognition while Core ML compiles")
         XCTAssertEqual(during.heard, "apple words")
+        XCTAssertEqual(during.words, timedWords("apple words"))
 
         world.parakeet.loadGate?.open()
         _ = try await wait(dictation, until: { $0.speechModel == .ready })
@@ -104,6 +106,7 @@ final class EngineChoiceTests: XCTestCase {
         let tap = try await dictate(dictation, [Float](repeating: 0, count: 4_799))
         XCTAssertEqual(tap.text, "")
         XCTAssertEqual(tap.heard, "")
+        XCTAssertEqual(tap.words, [])
         XCTAssertEqual(world.parakeet.transcriptions, 0)
         let appleCalls = await world.apple.calls
         XCTAssertEqual(appleCalls, 0)
@@ -444,12 +447,12 @@ final class FakeParakeet: @unchecked Sendable {
         return Recognizer(parakeet: self)
     }
 
-    fileprivate func transcribe() async throws -> String {
+    fileprivate func transcribe() async throws -> Recognition {
         locked { _transcriptions += 1 }
         transcribing.open()
         if let gate = transcribeGate { try await gate.wait() }
         if let error { throw error }
-        return text
+        return Recognition(text: text, words: timedWords(text))
     }
 
     fileprivate func release() {
@@ -460,13 +463,20 @@ final class FakeParakeet: @unchecked Sendable {
     private struct Recognizer: ParakeetRecognizer {
         let parakeet: FakeParakeet
 
-        func transcribe(_ samples: [Float]) async throws -> String {
+        func transcribe(_ samples: [Float]) async throws -> Recognition {
             try await parakeet.transcribe()
         }
 
         func release() async {
             parakeet.release()
         }
+    }
+}
+
+/// Each word of `text` a quarter second long, one after the other.
+func timedWords(_ text: String) -> [DictationWord] {
+    text.split(separator: " ").enumerated().map {
+        DictationWord(text: String($0.element), start: Double($0.offset) * 0.25, end: Double($0.offset + 1) * 0.25)
     }
 }
 
@@ -480,10 +490,10 @@ actor FakeApple: AppleTranscribing {
 
     func prepare() async throws {}
 
-    func transcribe(_ samples: [Float], hints: [String]) async throws -> String {
+    func transcribe(_ samples: [Float], hints: [String]) async throws -> Recognition {
         calls += 1
         if let failure { throw failure }
-        return "apple words"
+        return Recognition(text: "apple words", words: timedWords("apple words"))
     }
 
     func release() async {}

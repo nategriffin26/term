@@ -1,5 +1,6 @@
 // Ported from Hex ios/HEXMobile/AppleSpeechTranscriber.swift, HEXShared/AppleSpeechModule.swift (AppleSpeechModule, AppleSpeechAssets, SpeechSegments) and HEXShared/SpeechModelInstall.swift (the install order).
 import AVFAudio
+import CoreMedia
 import Foundation
 import Network
 import Speech
@@ -9,8 +10,8 @@ import os
 protocol AppleTranscribing: Sendable {
     /// Installs the speech assets and readies an analyzer; joins one already running.
     func prepare() async throws
-    /// 16 kHz mono samples to Apple's text, with `hints` as its contextual strings.
-    func transcribe(_ samples: [Float], hints: [String]) async throws -> String
+    /// 16 kHz mono samples to Apple's text and each word's time, with `hints` as its contextual strings.
+    func transcribe(_ samples: [Float], hints: [String]) async throws -> Recognition
     /// Drops the analyzer readied for the next dictation.
     func release() async
 }
@@ -112,7 +113,7 @@ actor AppleSpeechTranscriber: AppleTranscribing {
         prepared = (analyzer, module)
     }
 
-    func transcribe(_ samples: [Float], hints: [String]) async throws -> String {
+    func transcribe(_ samples: [Float], hints: [String]) async throws -> Recognition {
         if installed == nil { try await prepare() }
         guard let installed else { throw TranscriberError.unavailable }
 
@@ -139,12 +140,12 @@ actor AppleSpeechTranscriber: AppleTranscribing {
         let (input, feed) = AsyncStream.makeStream(of: AnalyzerInput.self)
         feed.yield(AnalyzerInput(buffer: buffer))
         feed.finish()
-        async let text = module.finalText()
+        async let recognition = module.finalRecognition()
         try await analyzer.start(inputSequence: input)
         try await analyzer.finalizeAndFinishThroughEndOfInput()
-        let transcript = try await text
-        guard !transcript.isEmpty else { throw TranscriberError.emptyTranscript }
-        return transcript
+        let heard = try await recognition
+        guard !heard.text.isEmpty else { throw TranscriberError.emptyTranscript }
+        return heard
     }
 
     func release() {
@@ -206,10 +207,23 @@ enum AppleSpeechModule: Sendable {
     init(_ language: SpeechLanguage) {
         switch language.module {
         case .speech:
-            self = .speech(SpeechTranscriber(locale: language.locale, preset: .transcription))
+            let preset = SpeechTranscriber.Preset.transcription
+            self = .speech(SpeechTranscriber(
+                locale: language.locale,
+                transcriptionOptions: preset.transcriptionOptions,
+                reportingOptions: preset.reportingOptions,
+                attributeOptions: preset.attributeOptions.union([.audioTimeRange])
+            ))
         case .dictation:
             // Punctuated, without the short-form hint: dictations run up to a minute.
-            self = .dictation(DictationTranscriber(locale: language.locale, preset: .longDictation))
+            let preset = DictationTranscriber.Preset.longDictation
+            self = .dictation(DictationTranscriber(
+                locale: language.locale,
+                contentHints: preset.contentHints,
+                transcriptionOptions: preset.transcriptionOptions,
+                reportingOptions: preset.reportingOptions,
+                attributeOptions: preset.attributeOptions.union([.audioTimeRange])
+            ))
         }
     }
 
@@ -220,22 +234,39 @@ enum AppleSpeechModule: Sendable {
         }
     }
 
-    /// The final results back to back, as Apple writes them, once the analyzer has finished.
+    /// The final results back to back, as Apple writes them, once the analyzer has finished,
+    /// with the time of each run of text (`audioTimeRange`, which the modules above ask for).
     /// (Hex's comma between unpunctuated Chinese or Japanese segments is left out: this
     /// dictates English.)
-    func finalText() async throws -> String {
+    func finalRecognition() async throws -> Recognition {
         var transcript = ""
+        var pieces: [SpokenWords.Piece] = []
         switch self {
         case .speech(let transcriber):
             for try await result in transcriber.results where result.isFinal {
                 transcript += String(result.text.characters)
+                Self.append(result.text, to: &pieces)
             }
         case .dictation(let transcriber):
             for try await result in transcriber.results where result.isFinal {
                 transcript += String(result.text.characters)
+                Self.append(result.text, to: &pieces)
             }
         }
-        return transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        return Recognition(text: transcript.trimmingCharacters(in: .whitespacesAndNewlines), words: SpokenWords.merge(pieces))
+    }
+
+    /// One piece per run; a run without a time range (spaces between words) takes no time.
+    private static func append(_ text: AttributedString, to pieces: inout [SpokenWords.Piece]) {
+        for run in text.runs {
+            let characters = String(text[run.range].characters)
+            if let range = run.audioTimeRange {
+                pieces.append(SpokenWords.Piece(text: characters, start: range.start.seconds, end: range.end.seconds))
+            } else {
+                let now = pieces.last?.end ?? 0
+                pieces.append(SpokenWords.Piece(text: characters, start: now, end: now))
+            }
+        }
     }
 }
 

@@ -145,12 +145,14 @@ actor Dictation {
         let started = clock.now
         let engine: SpeechEngineKind
         let heard: String
+        let words: [DictationWord]
         let parakeet = await transcribeWithParakeet(samples)
-        if case .heard(let text) = parakeet {
-            (engine, heard) = (.parakeetV2, text)
+        if case .heard(let recognition) = parakeet {
+            (engine, heard, words) = (.parakeetV2, recognition.text, recognition.words)
         } else {
             do {
-                heard = try await environment.apple.transcribe(samples, hints: preferences.recognitionHints)
+                let recognition = try await environment.apple.transcribe(samples, hints: preferences.recognitionHints)
+                (heard, words) = (recognition.text, recognition.words)
             } catch {
                 // Parakeet heard no words: Apple's second listen not being able to run is no
                 // failure of a silent dictation.
@@ -174,6 +176,7 @@ actor Dictation {
         return DictationResult(
             text: output.text,
             heard: heard,
+            words: words,
             engine: engine,
             transcribeSeconds: (transcribed - started).seconds,
             cleanupSeconds: (clock.now - transcribed).seconds,
@@ -220,7 +223,7 @@ actor Dictation {
 
     /// What Parakeet made of a dictation. Anything but `heard` goes to Apple's speech recognition.
     private enum ParakeetOutcome {
-        case heard(String)
+        case heard(Recognition)
         case heardNothing
         /// Parakeet didn't take it: not in use, not loaded yet, another transcription running, or an error.
         case notTaken
@@ -235,12 +238,13 @@ actor Dictation {
         isTranscribing = true
         defer { finishTranscription() }
         do {
-            let text = try await loaded.transcribe(samples).trimmingCharacters(in: .whitespacesAndNewlines)
+            let recognition = try await loaded.transcribe(samples)
+            let text = recognition.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else {
                 Self.log.info("dictation engine=apple (parakeet heard nothing)")
                 return .heardNothing
             }
-            return .heard(text)
+            return .heard(Recognition(text: text, words: recognition.words))
         } catch {
             Self.log.error("dictation engine=apple (parakeet failed: \(error, privacy: .public))")
             return .notTaken
