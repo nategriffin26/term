@@ -1,3 +1,4 @@
+import HexDictation
 import XCTest
 @testable import Term
 
@@ -146,11 +147,15 @@ final class ImproveDictationTests: XCTestCase {
     ImproveModel(screenshot: UIImage(), screen: ImproveScreen(name: "terminal"), host: "mac")
   }
 
-  private func dictation() -> Dictation {
+  private func spool() -> SpeechSpool {
     let directory = FileManager.default.temporaryDirectory.appending(path: "spool-\(UUID().uuidString)")
     try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
-    return Dictation(transcriber: { Echo() }, spool: SpeechSpool(directory: directory), pasteboard: pasteboard)
+    return SpeechSpool(directory: directory)
+  }
+
+  private func dictation() -> Dictation {
+    Dictation(transcriber: { Echo() }, spool: spool(), pasteboard: pasteboard)
   }
 
   private func say(_ text: String, into dictation: Dictation, for sheet: ImproveModel) {
@@ -204,5 +209,109 @@ final class ImproveDictationTests: XCTestCase {
       await until(joined) { improve.note == joined }
     }
     XCTAssertNil(pasteboard.string)
+  }
+
+  // MARK: - Send
+
+  /// Hands over its last buffer a moment after the stop, as MicrophoneCapture does.
+  private final class TestMicrophone: Microphone {
+    var onSamples: (@Sendable ([Float]) -> Void)?
+    func start(_ done: @escaping @MainActor @Sendable (Error?) -> Void) { MainActor.assumeIsolated { done(nil) } }
+    func stop(then finished: @escaping @MainActor @Sendable () -> Void) {
+      DispatchQueue.main.async { MainActor.assumeIsolated { finished() } }
+    }
+  }
+
+  /// The notes Send posted, in order.
+  @MainActor private final class Posted {
+    var notes: [String] = []
+  }
+
+  private let said: [Float] = (0..<16_000).map { sinf(Float($0) / 20) * 0.01 }
+
+  /// A sheet whose screenshot encodes, dictated into through `dictation`, posting into `posted`.
+  private func sheet(_ dictation: Dictation, posted: Posted) -> ImproveModel {
+    let screenshot = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).image { context in
+      UIColor.gray.setFill()
+      context.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
+    }
+    return ImproveModel(screenshot: screenshot, screen: ImproveScreen(name: "terminal"), host: "mac",
+                        dictation: dictation, post: { posted.notes.append($0.note) })
+  }
+
+  /// Dictation on this iPhone whose speech model hears `text`, through a microphone the test speaks into.
+  private func onDevice(hearing text: String) -> (Dictation, TestMicrophone) {
+    let microphone = TestMicrophone()
+    let result = DictationResult(text: text, heard: text, engine: .parakeetV2, transcribeSeconds: 0, cleanupSeconds: 0, taggerRan: false)
+    let dictation = Dictation(transcriber: { nil }, onDevice: { DictationPreferences() }, engine: { _, _ in result },
+                              microphone: { onSamples, _ in
+                                microphone.onSamples = onSamples
+                                return microphone
+                              }, spool: spool(), pasteboard: pasteboard)
+    return (dictation, microphone)
+  }
+
+  /// Catches the bug the user reported: Send while the mic listened into the
+  /// note sent it without the speech, and with the note empty could not be
+  /// tapped. Send stops listening, waits for the speech to type into the
+  /// note, and sends it once, however often it is tapped.
+  func testSendWhileListeningSendsTheNoteWithTheSpeechOnce() async {
+    let posted = Posted()
+    let (dictation, microphone) = onDevice(hearing: "Make the tabs bigger")
+    let improve = sheet(dictation, posted: posted)
+    XCTAssertFalse(improve.canSend)
+    dictation.listen(into: improve)
+    microphone.onSamples?(said)
+    await until("heard") { dictation.state != .listening(HeardLevels()) }
+    XCTAssertTrue(improve.canSend, "Send while listening, the note still empty")
+    let first = Task { await improve.send() }
+    let second = Task { await improve.send() }
+    await first.value
+    await second.value
+    XCTAssertFalse(dictation.isListening)
+    XCTAssertEqual(posted.notes, ["Make the tabs bigger"])
+    XCTAssertEqual(improve.phase, .sent)
+  }
+
+  /// Catches Send posting the note when the speech it waited for held none:
+  /// nothing goes, the note stays as it was, and the sheet says why.
+  func testSendAfterNoSpeechSendsNothingAndSaysWhy() async {
+    let posted = Posted()
+    let (dictation, microphone) = onDevice(hearing: "")
+    let improve = sheet(dictation, posted: posted)
+    improve.note = "Bigger tabs"
+    dictation.listen(into: improve)
+    microphone.onSamples?(said)
+    await until("heard") { dictation.state != .listening(HeardLevels()) }
+    await improve.send()
+    XCTAssertEqual(posted.notes, [])
+    XCTAssertEqual(improve.note, "Bigger tabs")
+    XCTAssertEqual(improve.phase, .editing)
+    XCTAssertEqual(improve.voiceNotice, "Not sent. No speech heard.")
+  }
+
+  /// Fails every part as OpenRouter does when the account is out of credit.
+  private struct OutOfCredit: Transcriber {
+    func prewarm() {}
+    func transcribe(_ audio: URL, words: [String],
+                    waiting: @escaping @Sendable () -> Void) async throws(TranscriptionFailure) -> Transcript {
+      throw TranscriptionFailure(problem: .noCredit, retriesByItself: false)
+    }
+  }
+
+  /// Catches a typed note that can't be sent while speech said into it
+  /// earlier is held by a failure: Send waits only for speech that can
+  /// still come, so the note goes, and the held speech stays queued.
+  func testTypedNoteSendsWhileItsEarlierSpeechIsHeldByAFailure() async {
+    let posted = Posted()
+    let dictation = Dictation(transcriber: { OutOfCredit() }, spool: spool(), pasteboard: pasteboard)
+    let improve = sheet(dictation, posted: posted)
+    say("make the tabs bigger", into: dictation, for: improve)
+    await until("held by the failure") { dictation.state == .failed(queued: 1, problem: .noCredit) }
+    improve.note = "Bigger tabs"
+    await improve.send()
+    XCTAssertEqual(posted.notes, ["Bigger tabs"])
+    XCTAssertEqual(improve.phase, .sent)
+    XCTAssertEqual(dictation.state, .failed(queued: 1, problem: .noCredit), "the speech stays queued")
   }
 }

@@ -119,9 +119,14 @@ struct TranscriptQueue<Target> {
 
   /// Why the queue is stuck, if it is: text held for its terminal, or the
   /// first failed or offline part's problem.
-  var problem: VoiceProblem? {
+  var problem: VoiceProblem? { problem(holding: { _ in true }) }
+
+  /// What keeps the last recording whose target `matches` from being typed:
+  /// text held for its terminal, or a failed or offline part at or before it.
+  func problem(holding matches: (Target) -> Bool) -> VoiceProblem? {
+    guard let last = entries.lastIndex(where: { matches($0.target) }) else { return nil }
     if isHolding { return .offline }
-    for entry in entries {
+    for entry in entries[...last] {
       switch entry.status {
       case .waiting: return .offline
       case .failed(let failure): return failure.problem

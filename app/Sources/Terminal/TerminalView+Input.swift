@@ -29,13 +29,23 @@ extension TerminalView {
     }
 
     /// Sends a key with the Smart Keys modifiers folded in, then releases
-    /// any one-shot modifier.
+    /// any one-shot modifier. Return while speech said here is heard or on
+    /// its way goes once all of that speech has typed, or not at all.
     func send(_ key: TermKey, text: String? = nil, mods: UInt32 = 0) {
         let all = mods | smartKeys.activeMods
+        let submits = key == TERM_KEY_ENTER && all == 0
+        if submits, Dictation.shared.finish(self, then: { [weak self] typed in if typed { self?.submit() } }) { return }
         session.key(key, mods: all, text: text)
         smartKeys.consumeModifiers()
         didSendInput()
-        if key == TERM_KEY_ENTER, all == 0 { onSubmit?() }
+        if submits { onSubmit?() }
+    }
+
+    /// The Return that waited for dictation, its speech typed.
+    private func submit() {
+        session.key(TERM_KEY_ENTER)
+        didSendInput()
+        onSubmit?()
     }
 
     func didSendInput() {

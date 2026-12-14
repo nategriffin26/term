@@ -10,6 +10,8 @@ import XCTest
 final class OnDeviceDictationTests: XCTestCase {
   private final class Target: DictationTarget {
     static let host = UUID()
+    /// A Return, in `typed` among the text, as the shell receives both.
+    static let enter = "⏎"
     let dictationKeepsLineBreaks: Bool
     var typed: [String] = []
     var dictationDestination: DictationDestination? = DictationDestination(host: Target.host, tmuxSession: "main")
@@ -17,6 +19,12 @@ final class OnDeviceDictationTests: XCTestCase {
     func typeDictation(_ text: String) { typed.append(text) }
     func dictationNotice(_ text: String) {}
     func dictationNeedsSettings() {}
+
+    /// Return as `TerminalView.send` sends it: at once, or once the speech said here has typed.
+    func pressReturn(in dictation: Dictation) {
+      let waits = dictation.finish(self) { [weak self] typed in if typed { self?.typed.append(Target.enter) } }
+      if !waits { typed.append(Target.enter) }
+    }
   }
 
   /// Hands over `tail` after the stop, as MicrophoneCapture hands over the
@@ -129,5 +137,29 @@ final class OnDeviceDictationTests: XCTestCase {
     XCTAssertEqual(target.typed, ["Shopping list: - Eggs - Milk"])
     await until("spool emptied") { spooled().isEmpty }
     XCTAssertEqual(dictation.state, .idle)
+  }
+
+  /// Catches the bug the user reported: Return while the mic listened went
+  /// to the shell at once, and the speech typed at the next prompt once the
+  /// mic was stopped. Return stops listening; the speech, its last buffer
+  /// included, types, then one Enter.
+  func testReturnWhileListeningTypesTheSpeechThenEntersOnce() async {
+    let heard = Mutex<[[Float]]>([])
+    let result = result()
+    let (dictation, microphone) = make { samples, _ in
+      heard.withLock { $0.append(samples) }
+      return result
+    }
+    let target = Target(keepsLineBreaks: false)
+    dictation.listen(into: target)
+    microphone.onSamples?(said)
+    await until("heard") { dictation.state != .listening(HeardLevels()) }
+    target.pressReturn(in: dictation)
+    XCTAssertFalse(dictation.isListening, "Return stops listening")
+    XCTAssertEqual(target.typed, [], "Return waits for the speech")
+    await until("typed, then Return") { target.typed.count == 2 }
+    try? await Task.sleep(for: .milliseconds(200))
+    XCTAssertEqual(target.typed, ["Shopping list: - Eggs - Milk", Target.enter])
+    XCTAssertEqual(heard.withLock { $0 }, [said + tail])
   }
 }

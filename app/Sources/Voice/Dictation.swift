@@ -65,6 +65,9 @@ struct DictationDestination {
 /// keeps its place and goes again on its own schedule, when the network
 /// returns or the speech model is ready, on coming back to the app, or on a
 /// tap. Text whose terminal now shows another session goes to the clipboard instead.
+/// A Return or Send while speech said into its terminal or note is heard or
+/// on its way (`finish`) stops listening into it and goes once all of that
+/// speech has typed there.
 @MainActor
 final class Dictation {
   static let shared = Dictation(transcriber: Dictation.openRouter, cleanup: Dictation.openRouterCleanup, onDevice: {
@@ -108,8 +111,8 @@ final class Dictation {
   private var heard = HeardLevels()
   private let gate = SpeechGate()
   private var queue = TranscriptQueue<Destination>()
-  /// Stopped recordings the speech classifier is still judging.
-  private var judging = 0
+  /// Where the stopped recordings the speech classifier is still judging go, oldest first.
+  private var judging: [Destination] = []
   /// The on-device recording Hex's engine is turning into text; the next waits for it.
   private var dictating: Task<Void, Never>?
   /// Counts listenings, so a microphone's late answer reaches only its own.
@@ -123,6 +126,8 @@ final class Dictation {
   /// What dictation last put on the clipboard, while nothing else replaced
   /// it: text copied next is added to it rather than replacing it.
   private var copied: (text: String, changeCount: Int)?
+  /// Returns and Sends waiting for the speech said into their target (`finish`).
+  private var sends: [Send] = []
 
   /// Makes the microphone: samples arrive on the audio thread; the failure, on the main actor.
   typealias MicrophoneFactory = @MainActor (_ onSamples: @escaping @Sendable ([Float]) -> Void,
@@ -147,6 +152,16 @@ final class Dictation {
     let destination: Destination
     let preferences: DictationPreferences?
     let stopped: ContinuousClock.Instant
+  }
+
+  /// A Return or Send waiting for the speech said into its target, and what
+  /// became of that speech's text since.
+  private struct Send {
+    weak var target: DictationTarget?
+    let then: (_ typed: Bool) -> Void
+    var typed = false
+    /// Some went to the clipboard: the terminal shows another session now.
+    var copied = false
   }
 
   /// `startDeadline`: how long the microphone may take to start before listening
@@ -273,6 +288,35 @@ final class Dictation {
     capture.stop { [weak self] in self?.recorded(run: run) }
   }
 
+  /// A Return or Send in `target` while speech said into it is heard or on
+  /// its way: listening into it stops, and `then` hears once all of that
+  /// speech is out. True: it typed, and the Return or Send goes. False, with
+  /// `target` told why nothing was sent: it held no speech, its text went to
+  /// the clipboard (the terminal shows another session now), or a failure
+  /// holds it back, leaving it queued to type when it goes through.
+  /// Returns whether the key waits: false, and `then` is never called, when
+  /// none of `target`'s speech can still type (none on its way, or all of it
+  /// held back by a failure, so held speech never blocks what was typed).
+  /// While one waits, another returns true and its `then` is never called,
+  /// so the key goes once.
+  func finish(_ target: DictationTarget, then: @escaping (_ typed: Bool) -> Void) -> Bool {
+    let listened = self.target === target
+    if listened { stop() }
+    if sends.contains(where: { $0.target === target }) { return true }
+    // A microphone that hands over its last buffer at once may have ended the recording already.
+    guard listened || arriving(target) else { return false }
+    DiagnosticLog.record(.voice, "send-waits", "listened=\(listened)")
+    sends.append(Send(target: target, then: then))
+    update()
+    return true
+  }
+
+  /// Whether speech said into `target` is heard now or may still type: a
+  /// Return or Send there waits for it (`finish`).
+  func hasSpeech(for target: DictationTarget) -> Bool {
+    self.target === target || arriving(target)
+  }
+
   /// Listening `run`'s microphone handed over its last samples: the recording goes on its way.
   private func recorded(run: Int) {
     guard let finish = finishing.removeValue(forKey: run) else { return }
@@ -377,10 +421,10 @@ final class Dictation {
       record(destination.timing)
       return show(.noSpeech)
     }
-    judging += 1
+    judging.append(destination)
     gate.judge(recording) { [weak self] parts in
       guard let self else { return }
-      judging -= 1
+      if let index = judging.firstIndex(where: { $0.view === destination.view }) { judging.remove(at: index) }
       DiagnosticLog.record(.voice, parts.isEmpty ? "no-speech" : "judged", "parts=\(parts.count)")
       if parts.isEmpty {
         record(destination.timing)
@@ -613,33 +657,85 @@ final class Dictation {
       scheduleRetry()
     } else if !wasStuck {
       // Once, for the first part held up; the strip shows the rest.
-      let notice = switch failure.problem {
-      case .offline: "Offline"
-      case .badKey: "OpenRouter refused the key in Settings › Voice"
-      case .noCredit: "OpenRouter is out of credit"
-      case .modelNotFound: "OpenRouter has no model \(AppSettings.shared.voiceModel)"
-      case .other(let message): message
-      }
-      target?.dictationNotice(notice)
+      target?.dictationNotice(Self.words(for: failure.problem))
     }
     sendReady()
     update()
   }
 
+  /// What a target says of a problem holding its speech up.
+  private static func words(for problem: VoiceProblem) -> String {
+    switch problem {
+    case .offline: "Offline"
+    case .badKey: "OpenRouter refused the key in Settings › Voice"
+    case .noCredit: "OpenRouter is out of credit"
+    case .modelNotFound: "OpenRouter has no model \(AppSettings.shared.voiceModel)"
+    case .other(let message): message
+    }
+  }
+
   /// Types each recording's text into its terminal while that terminal's
   /// input still goes where it went when listening started (one line unless
-  /// it keeps line breaks); copies it otherwise.
+  /// it keeps line breaks); copies it otherwise. A Return or Send waiting
+  /// for that terminal's speech learns which.
   private func output(_ ready: [TranscriptQueue<Destination>.Typed]) {
     for typed in ready {
+      let send = typed.target.view.flatMap { view in sends.firstIndex { $0.target === view } }
       if let view = typed.target.view, let place = typed.target.place, place.admits(view.dictationDestination) {
         DiagnosticLog.record(.voice, "typed")
         view.typeDictation(view.dictationKeepsLineBreaks ? typed.text : DictatedText.clean(typed.text))
+        if let send { sends[send].typed = true }
       } else {
         DiagnosticLog.record(.voice, "copied", "reason=\(typed.target.view == nil ? "no-terminal" : "destination-changed")")
         copy(typed.text)
+        if let send { sends[send].copied = true }
       }
       record(typed.target.timing)
     }
+  }
+
+  /// Whether speech said into `target` is still on its way to text: in its
+  /// microphone's last buffer, before the speech classifier, or in the queue.
+  private func onItsWay(_ target: DictationTarget) -> Bool {
+    finishing.values.contains { $0.destination.view === target } || judging.contains { $0.view === target }
+      || queue.entries.contains { $0.target.view === target }
+  }
+
+  /// Whether speech said into `target` may still type: on its way and not
+  /// held back by a failure, which keeps it queued until that clears.
+  private func arriving(_ target: DictationTarget) -> Bool {
+    onItsWay(target) && heldBack(target) == nil
+  }
+
+  /// What holds back the speech said into `target`, if anything does.
+  private func heldBack(_ target: DictationTarget) -> VoiceProblem? {
+    queue.problem(holding: { $0.view === target })
+  }
+
+  /// Ends each waiting Return or Send whose target's speech is all out, or
+  /// held back by a failure, telling the target why when nothing goes.
+  private func endSends() {
+    for send in sends {
+      guard let target = send.target else { continue }
+      let why: String?
+      if let problem = heldBack(target) {
+        why = Self.words(for: problem)
+      } else if onItsWay(target) {
+        continue
+      } else if send.copied {
+        why = "Dictated text copied: this tab shows another session now"
+      } else if !send.typed {
+        why = "No speech heard"
+      } else {
+        why = nil
+      }
+      sends.removeAll { $0.target === target }
+      DiagnosticLog.record(.voice, "send-ended", "sent=\(why == nil)")
+      if let why { target.dictationNotice("Not sent. \(why.replacing(/[\s.]+$/, with: "")).") }
+      send.then(why == nil)
+    }
+    // A Return or Send whose terminal or sheet is gone has no one to answer.
+    sends.removeAll { $0.target == nil }
   }
 
   /// A recording's one log line, as its text goes out or none was heard
@@ -744,7 +840,7 @@ final class Dictation {
       }
     }
     // Stopped recordings not in the queue yet: the last buffer or the classifier is still to come.
-    let arriving = judging + finishing.count
+    let arriving = judging.count + finishing.count
     let busy = !queue.isEmpty || arriving > 0
     if isListening {
       state = .listening(heard)
@@ -772,6 +868,7 @@ final class Dictation {
         }
       }
     }
+    endSends()
   }
 }
 

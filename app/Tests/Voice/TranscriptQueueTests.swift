@@ -381,6 +381,8 @@ final class OpenRouterTranscriberTests: XCTestCase {
 final class DictationTests: XCTestCase {
   private final class Terminal: DictationTarget {
     static let host = UUID()
+    /// A Return, in `typed` among the text, as the shell receives both.
+    static let enter = "⏎"
     var typed: [String] = []
     var notices: [String] = []
     /// A tab showing tmux session "main" on a host, unless a test moves it.
@@ -388,6 +390,12 @@ final class DictationTests: XCTestCase {
     func typeDictation(_ text: String) { typed.append(text) }
     func dictationNotice(_ text: String) { notices.append(text) }
     func dictationNeedsSettings() {}
+
+    /// Return as `TerminalView.send` sends it: at once, or once the speech said here has typed.
+    func pressReturn(in dictation: Dictation) {
+      let waits = dictation.finish(self) { [weak self] typed in if typed { self?.typed.append(Terminal.enter) } }
+      if !waits { typed.append(Terminal.enter) }
+    }
   }
 
   /// Answers with `reply(audio)` (the audio's bytes as text unless a test says
@@ -925,6 +933,138 @@ final class DictationTests: XCTestCase {
     XCTAssertEqual(terminal.typed, [])
     await until("files let go") { files(in: spool).isEmpty }
     XCTAssertEqual(relaunched.state, .idle)
+  }
+
+  // MARK: - Return
+
+  /// Catches the bug the user reported: Return while the mic listened went
+  /// to the shell at once, and the speech typed at the next prompt once the
+  /// mic was stopped. Return stops listening; the speech types, then one Enter.
+  func testReturnWhileListeningTypesTheSpeechThenEntersOnce() async throws {
+    let service = Service()
+    service.reply = { _ in "Open the config." }
+    let microphone = TestMicrophone()
+    let dictation = make(service, microphone: microphone)
+    let terminal = Terminal()
+    let said = try await TestAudio.speech("Open the config.")
+    dictation.listen(into: terminal)
+    await speak(TestAudio.room(seconds: 1) + said + TestAudio.room(seconds: 1), into: microphone, of: dictation)
+    terminal.pressReturn(in: dictation)
+    XCTAssertFalse(dictation.isListening, "Return stops listening")
+    XCTAssertEqual(terminal.typed, [], "Return waits for the speech")
+    await until("typed, then Return") { terminal.typed.count == 2 }
+    try await Task.sleep(for: .milliseconds(300))
+    XCTAssertEqual(terminal.typed, ["Open the config.", Terminal.enter])
+    XCTAssertEqual(terminal.notices, [])
+    XCTAssertEqual(dictation.state, .idle)
+  }
+
+  /// Catches Return going ahead of speech still being transcribed after the
+  /// mic stopped: it waits for every recording said into the terminal.
+  func testReturnWhileTranscribingWaitsForTheText() async {
+    let service = Service()
+    service.delay = { $0 == "one" ? 0.4 : 0.1 }
+    let dictation = make(service)
+    let terminal = Terminal()
+    say(["one", "two"], into: dictation, from: terminal)
+    terminal.pressReturn(in: dictation)
+    XCTAssertEqual(terminal.typed, [])
+    await until("both typed, then Return") { terminal.typed.count == 3 }
+    XCTAssertEqual(terminal.typed, ["one", "two", Terminal.enter])
+  }
+
+  /// Catches a Return that waited for speech holding none running whatever
+  /// was at the prompt: nothing goes, and the terminal says why.
+  func testReturnAfterNoSpeechSendsNothingAndSaysWhy() async {
+    let service = Service()
+    let microphone = TestMicrophone()
+    let dictation = make(service, microphone: microphone)
+    let terminal = Terminal()
+    dictation.listen(into: terminal)
+    await speak(TestAudio.room(seconds: 2), into: microphone, of: dictation)
+    terminal.pressReturn(in: dictation)
+    await until("said why") { terminal.notices == ["Not sent. No speech heard."] }
+    try? await Task.sleep(for: .milliseconds(300))
+    XCTAssertEqual(terminal.typed, [])
+    XCTAssertEqual(service.calls, 0)
+  }
+
+  /// Catches a Return held up by a failed transcription going without its
+  /// text, or the speech dropped, and then every later Return in the tab
+  /// swallowed while the failure lasts: the first says why in the failure's
+  /// words and sends nothing, the next goes at once, and the speech stays
+  /// queued and types on retry with no Enter after it.
+  func testReturnHeldByAFailureSaysWhyOnceThenReturnGoes() async {
+    let service = Service()
+    service.failure = TranscriptionFailure(problem: .noCredit, retriesByItself: false)
+    let dictation = make(service)
+    let terminal = Terminal()
+    say(["one"], into: dictation, from: terminal)
+    terminal.pressReturn(in: dictation)
+    await until("said why") { terminal.notices.last == "Not sent. OpenRouter is out of credit." }
+    XCTAssertEqual(dictation.state, .failed(queued: 1, problem: .noCredit), "the speech stays queued")
+    XCTAssertEqual(terminal.typed, [])
+    let notices = terminal.notices.count
+    terminal.pressReturn(in: dictation)
+    XCTAssertEqual(terminal.typed, [Terminal.enter], "the next Return goes at once")
+    XCTAssertEqual(terminal.notices.count, notices)
+    XCTAssertEqual(dictation.state, .failed(queued: 1, problem: .noCredit), "the speech stays queued")
+    service.failure = nil
+    dictation.retry()
+    await until("typed on retry") { terminal.typed.count == 2 }
+    try? await Task.sleep(for: .milliseconds(300))
+    XCTAssertEqual(terminal.typed, [Terminal.enter, "one"])
+  }
+
+  /// Catches a second Return while the first waits sending a second Enter:
+  /// one goes after the text, and a Return once nothing is on its way goes at once.
+  func testSecondReturnWhileWaitingSendsNothingMore() async {
+    let service = Service()
+    service.delay = { _ in 0.3 }
+    let dictation = make(service)
+    let terminal = Terminal()
+    say(["one"], into: dictation, from: terminal)
+    terminal.pressReturn(in: dictation)
+    terminal.pressReturn(in: dictation)
+    await until("typed, then Return") { terminal.typed.contains("one") }
+    try? await Task.sleep(for: .milliseconds(300))
+    XCTAssertEqual(terminal.typed, ["one", Terminal.enter])
+    terminal.pressReturn(in: dictation)
+    XCTAssertEqual(terminal.typed, ["one", Terminal.enter, Terminal.enter])
+  }
+
+  /// Catches a Return that waited for speech running a command in the tmux
+  /// session the tab moved to meanwhile: the text is copied, nothing goes,
+  /// and the terminal says why.
+  func testReturnForATabNowShowingAnotherSessionSendsNothing() async {
+    let service = Service()
+    service.delay = { _ in 0.2 }
+    let dictation = make(service)
+    let terminal = Terminal()
+    say(["one"], into: dictation, from: terminal)
+    terminal.pressReturn(in: dictation)
+    terminal.dictationDestination = DictationDestination(host: Terminal.host, tmuxSession: "other")
+    await until("copied") { pasteboard.string == "one" }
+    XCTAssertEqual(terminal.typed, [])
+    XCTAssertEqual(terminal.notices, ["Not sent. Dictated text copied: this tab shows another session now."])
+  }
+
+  /// Catches Return held up, or listening stopped, by speech that isn't this
+  /// terminal's: with none of its own on its way, Return goes at once, and
+  /// the mic listening into another terminal keeps listening.
+  func testReturnWithoutItsOwnSpeechGoesAtOnce() async {
+    let service = Service()
+    service.delay = { _ in 0.3 }
+    let microphone = TestMicrophone()
+    let dictation = make(service, microphone: microphone)
+    let terminal = Terminal(), other = Terminal()
+    say(["one"], into: dictation, from: other)
+    dictation.listen(into: other)
+    terminal.pressReturn(in: dictation)
+    XCTAssertEqual(terminal.typed, [Terminal.enter])
+    XCTAssertTrue(dictation.isListening)
+    dictation.stop()
+    await until("the other terminal's speech typed") { other.typed == ["one"] }
   }
 
   // MARK: - Cleanup
