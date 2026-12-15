@@ -91,6 +91,8 @@ protocol ScreenSurface: AnyObject {
   func cursorChanged()
   /// Lets go of the hardware keys held down, through the session, while it still sends to the engine that got them.
   func releaseKeys()
+  /// Something other than the software keyboard's text went to the Mac (or none could): its caret may have moved.
+  func typingInterrupted()
 }
 
 /// Makes the engines a session drives; tests hand in fakes.
@@ -222,6 +224,8 @@ final class ScreenSession {
   private(set) var foldOverview = false
   /// Keys held down on the Mac, by the key pressed: the key each went down as.
   @ObservationIgnored private var keysDown: [UInt16: UInt16] = [:]
+  /// True while the software keyboard's own edit is being sent.
+  @ObservationIgnored private var typingKeyboardEdit = false
 
   /// The pointer in the Mac's space, drawn locally at once.
   @ObservationIgnored var pointer = CGPoint.zero
@@ -681,10 +685,23 @@ final class ScreenSession {
   // MARK: - Pointer
 
   /// Anything but a move first sends the move pending before it, so a click never lands where the pointer was.
+  /// Input that can't reach the Mac, or that ends the software keyboard's typing, leaves the keyboard's
+  /// document behind: it no longer holds the text before the Mac's caret.
   private func send(_ input: ScreenInput) {
+    if !drivable || !typingKeyboardEdit && Self.interruptsTyping(input) { surface?.typingInterrupted() }
     guard drivable else { return }
     if case .pointer = input {} else { flushPointer() }
     activeEngine?.send(input)
+  }
+
+  /// A click, a key or text from elsewhere may move the Mac's caret; a modifier
+  /// going down makes the keyboard's next letters keys, not text.
+  private static func interruptsTyping(_ input: ScreenInput) -> Bool {
+    switch input {
+    case .button, .key, .text: true
+    case .modifiers(let held): !held.isEmpty
+    case .pointer, .scroll, .systemKey: false
+    }
   }
 
   /// The pointer to `point` (a drag while a button is held), drawn at once
@@ -748,6 +765,7 @@ final class ScreenSession {
   private func releaseInput() {
     releaseHeldButton()
     surface?.releaseKeys()
+    surface?.typingInterrupted()
     for sent in keysDown.values { send(.key(sent, down: false)) }
     keysDown = [:]
     let held = modifiers.held
@@ -833,6 +851,21 @@ final class ScreenSession {
       }
     }
     consumeOnce()
+  }
+
+  /// Whether `type(text)` reaches the Mac as text: not Return or Tab, and no modifier held.
+  func typesAsText(_ text: String) -> Bool {
+    modifiers.held.isEmpty && !["\n", "\r", "\t"].contains(text)
+  }
+
+  /// The software keyboard's change to the text it typed (`ScreenKeyDocument`):
+  /// Delete `deletes` times, then `text`. The only input that leaves the
+  /// keyboard's document as it is.
+  func typeKeyboardEdit(deletes: Int, text: String) {
+    typingKeyboardEdit = true
+    defer { typingKeyboardEdit = false }
+    for _ in 0..<deletes { press(MacKey.delete) }
+    if !text.isEmpty { send(.text(text)) }
   }
 
   /// Type User Password: the saved Mac password after Face ID, or ask for it first.

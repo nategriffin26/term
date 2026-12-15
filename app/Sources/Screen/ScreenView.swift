@@ -506,6 +506,8 @@ final class ScreenView: UIView, UIGestureRecognizerDelegate, ScreenSurface {
 
   func releaseKeys() { input.releaseHardwareKeys() }
 
+  func typingInterrupted() { input.forgetTyped() }
+
   private func startMomentum() {
     momentum?.invalidate()
     guard phaser.inMomentum else { return }

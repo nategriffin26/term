@@ -4,13 +4,13 @@ import UIKit
 /// every hardware key by its place on the keyboard (spec §4–§5). It is also
 /// the target of the Edit row's Paste control.
 ///
-/// Like the terminal, it presents a padded document before the caret so the
-/// software keyboard repeats a held delete, and keeps composed text (kana
-/// becoming kanji) until it is committed, then sends it.
+/// The keyboard edits a `ScreenKeyDocument`, the text it typed on the Mac,
+/// so slide to type spaces, deletes and corrects swiped words as in any text
+/// field; every edit reaches the Mac as deletes and text.
 @MainActor
 final class ScreenKeyInput: UIView, UITextInput {
   weak var session: ScreenSession?
-  private var markedText = ""
+  private var document = ScreenKeyDocument()
   private let deletePacer = HeldDeletePacer()
   private let repeater = KeyRepeater()
   /// Hardware keys down, with the Mac key each went down as.
@@ -32,14 +32,23 @@ final class ScreenKeyInput: UIView, UITextInput {
 
   override var canBecomeFirstResponder: Bool { true }
 
+  override func becomeFirstResponder() -> Bool {
+    _ = document.forgetTyped()
+    return super.becomeFirstResponder()
+  }
+
   override func resignFirstResponder() -> Bool {
+    deletePacer.reset()
     releaseHardwareKeys()
     return super.resignFirstResponder()
   }
 
   // MARK: Traits
 
-  var autocorrectionType: UITextAutocorrectionType = .no
+  /// Autocorrection on is what lets a candidate replace a swiped word
+  /// (measured on iOS 27: with it off, tapping one does nothing). What it
+  /// would rewrite of text typed key by key, the document refuses.
+  var autocorrectionType: UITextAutocorrectionType = .yes
   var autocapitalizationType: UITextAutocapitalizationType = .none
   var spellCheckingType: UITextSpellCheckingType = .no
   var smartQuotesType: UITextSmartQuotesType = .no
@@ -63,11 +72,46 @@ final class ScreenKeyInput: UIView, UITextInput {
 
   func insertText(_ text: String) {
     deletePacer.reset()
-    session?.type(text)
+    guard let session else { return }
+    if session.typesAsText(text) {
+      send(document.insert(text))
+    } else {
+      // Return, Tab, or a key with a modifier held: the Mac's caret may move.
+      session.type(text)
+      forgetTyped()
+    }
   }
 
   func deleteBackward() {
-    deletePacer.call { [weak self] in self?.session?.press(MacKey.delete) }
+    guard let session else { return }
+    if session.modifiers.held.isEmpty {
+      deletePacer.call { [weak self] in self?.deleteOne() }
+      document.collapseSelection()
+    } else {
+      deletePacer.call { [weak self] in self?.session?.press(MacKey.delete) }
+      forgetTyped()
+    }
+  }
+
+  private func deleteOne() { send(document.deleteBackward()) }
+
+  private func send(_ edit: ScreenKeyDocument.Edit) {
+    guard edit != ScreenKeyDocument.Edit() else { return }
+    session?.typeKeyboardEdit(deletes: edit.deletes, text: edit.text)
+  }
+
+  /// The Mac's caret may have moved: the keyboard starts again from the
+  /// padding, so a swiped word after a click has no space before it. The
+  /// keyboard hears of it once the call it may be in has returned.
+  func forgetTyped() {
+    guard document.forgetTyped() else { return }
+    DispatchQueue.main.async { [weak self] in
+      guard let self else { return }
+      inputDelegate?.selectionWillChange(self)
+      inputDelegate?.textWillChange(self)
+      inputDelegate?.textDidChange(self)
+      inputDelegate?.selectionDidChange(self)
+    }
   }
 
   // MARK: Hardware keyboard
@@ -138,44 +182,42 @@ final class ScreenKeyInput: UIView, UITextInput {
     session?.paste(itemProviders)
   }
 
-  // MARK: UITextInput (a padded document with the composed text at its end)
-
-  private static let padding = String(repeating: " ", count: 256)
-  private var document: String { Self.padding + markedText }
-  private var caret: Int { document.utf16.count }
+  // MARK: UITextInput (ScreenKeyDocument)
 
   var selectedTextRange: UITextRange? {
-    get { TextRange(caret, caret) }
-    set {}
+    get { TextRange(document.selection.lowerBound, document.selection.upperBound) }
+    set {
+      guard let r = newValue as? TextRange else { return }
+      document.select(r.from.offset..<r.to.offset)
+    }
   }
-  var markedTextRange: UITextRange? { markedText.isEmpty ? nil : TextRange(Self.padding.utf16.count, caret) }
+  var markedTextRange: UITextRange? { document.markedRange.map { TextRange($0.lowerBound, $0.upperBound) } }
   var markedTextStyle: [NSAttributedString.Key: Any]? { get { nil } set {} }
   weak var inputDelegate: UITextInputDelegate?
 
   var beginningOfDocument: UITextPosition { TextPosition(0) }
-  var endOfDocument: UITextPosition { TextPosition(caret) }
+  var endOfDocument: UITextPosition { TextPosition(document.length) }
   var tokenizer: UITextInputTokenizer { UITextInputStringTokenizer(textInput: self) }
 
   func text(in range: UITextRange) -> String? {
     guard let r = range as? TextRange else { return nil }
-    let units = Array(document.utf16)
-    let lo = min(r.from.offset, units.count), hi = min(r.to.offset, units.count)
-    return String(utf16CodeUnits: Array(units[lo..<hi]), count: hi - lo)
+    return document.text(in: r.from.offset..<r.to.offset)
   }
 
   func replace(_ range: UITextRange, withText text: String) {
-    markedText = ""
-    insertText(text)
+    guard let r = range as? TextRange,
+          let edit = document.replace(keyboard: r.from.offset..<r.to.offset, with: text) else { return }
+    deletePacer.reset()
+    send(edit)
   }
 
   func setMarkedText(_ text: String?, selectedRange: NSRange) {
-    markedText = text ?? ""
+    send(document.setMarked(text ?? "", selected: selectedRange))
   }
 
   func unmarkText() {
-    let text = markedText
-    markedText = ""
-    if !text.isEmpty { insertText(text) }
+    deletePacer.reset()
+    send(document.unmark())
   }
 
   func textRange(from: UITextPosition, to: UITextPosition) -> UITextRange? {
@@ -186,11 +228,11 @@ final class ScreenKeyInput: UIView, UITextInput {
   func position(from position: UITextPosition, offset: Int) -> UITextPosition? {
     guard let p = position as? TextPosition else { return nil }
     let n = p.offset + offset
-    return n >= 0 && n <= caret ? TextPosition(n) : nil
+    return n >= 0 && n <= document.length ? TextPosition(n) : nil
   }
 
   func position(from position: UITextPosition, in direction: UITextLayoutDirection, offset: Int) -> UITextPosition? {
-    self.position(from: position, offset: offset)
+    self.position(from: position, offset: direction == .left || direction == .up ? -offset : offset)
   }
 
   func compare(_ position: UITextPosition, to other: UITextPosition) -> ComparisonResult {
