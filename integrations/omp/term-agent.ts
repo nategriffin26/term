@@ -68,7 +68,7 @@ const DECIDE_PROMPT = [
 
 const DIAGRAMS = [
   "# Diagrams",
-  "The user often reads this session in Term, a phone terminal that draws ```mermaid blocks as real diagrams in the terminal's colours; on the Mac the same block shows as ASCII. Draw one when structure is the point — a flow with branches, who calls whom in what order, states and their transitions, how a few records relate — and prose would take a paragraph. Never draw a list, a straight line of two or three steps, or anything one sentence says.",
+  "The user often reads this session in Term, a phone terminal that draws ```mermaid blocks as real diagrams in the terminal's colours; on the Mac the same block shows as ASCII. Draw one when structure is the point — a flow with branches, who calls whom in what order, states and their transitions, how a few records relate — and prose would take a paragraph. For these a diagram is the default, not an extra; that includes what a change does before and after. Never draw a list, a straight line of two or three steps, or anything one sentence says.",
   "",
   "Make it read on a phone held upright (about 45 characters wide):",
   "- flowchart TD for flows; never LR with more than three nodes in a row. sequenceDiagram for exchanges between parties; stateDiagram-v2 for lifecycles; erDiagram or classDiagram only for a handful of entities.",
