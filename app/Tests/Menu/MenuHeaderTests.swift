@@ -24,11 +24,15 @@ final class MenuHeaderTests: XCTestCase {
     let selecting = MenuModel()
     selecting.tab = .tmux
     selecting.tmuxSelecting = true
+    let sessionsSelecting = MenuModel()
+    sessionsSelecting.tab = .sessions
+    sessionsSelecting.sessionsSelecting = true
     let screen = MenuModel()
     screen.tab = .screen
     let settings = MenuModel()
     settings.tab = .settings
-    return [("sessions overview", sessions), ("tmux selecting", selecting), ("screen", screen), ("settings", settings)]
+    return [("sessions overview", sessions), ("tmux selecting", selecting), ("sessions selecting", sessionsSelecting),
+            ("screen", screen), ("settings", settings)]
   }
 
   // Bug: on the Duo's outer display the header overflowed the panel: the

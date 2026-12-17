@@ -112,6 +112,12 @@ final class MenuModel {
   var tmuxSelection = Set<String>()
   /// Rows opening a session while its existing terminals are being checked.
   var tmuxOpening = Set<String>()
+  /// The Sessions overview shows checkboxes, to clear or close several sessions at once.
+  var sessionsSelecting = false {
+    didSet { if !sessionsSelecting { sessionsSelection = [] } }
+  }
+  /// Sessions checked while selecting, by tab id.
+  var sessionsSelection = Set<UUID>()
   /// The Screen tab's Mac, connected while the window lives; it streams only while shown.
   @ObservationIgnored let screen = ScreenSession()
   /// Fold mode is up in this window: the Mac shows above the fold, whatever the panel shows.
@@ -126,6 +132,7 @@ final class MenuModel {
   private func updateThumbnails() {
     thumbnails.isActive = isOpen && tab == .sessions
     if !isOpen || tab != .tmux { tmuxSelecting = false }
+    if !isOpen || tab != .sessions { sessionsSelecting = false }
   }
 
   private func updateScreen() {

@@ -89,7 +89,9 @@ private struct Arrangement {
 /// window or chip: let go on another window's edge it takes that side, on its
 /// middle the two swap, and a window let go on the shelf parks there (with no
 /// shelf yet, on the empty slot that shows at the board's foot); released
-/// where it lifted, it offers its actions. A tap enters the session.
+/// where it lifted, it offers its actions. A tap enters the session. Select
+/// puts a checkbox on each, a tap checks it, and the bar below clears or
+/// closes the checked ones.
 struct SessionsOverview: View {
   let model: MenuModel
   @State private var lift: Lift?
@@ -144,7 +146,8 @@ struct SessionsOverview: View {
 
   var body: some View {
     let entries = entries()
-    let widths = Dictionary(uniqueKeysWithValues: entries.map { ($0.id, TileChip.width(of: $0)) })
+    let selecting = model.sessionsSelecting
+    let widths = Dictionary(uniqueKeysWithValues: entries.map { ($0.id, TileChip.width(of: $0, checkbox: selecting)) })
     GeometryReader { geo in
       let board = arrangement(entries, chipWidth: { widths[$0] ?? 0 }, in: geo.size)
       ZStack(alignment: .topLeading) {
@@ -155,9 +158,9 @@ struct SessionsOverview: View {
         }
         .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
         .overlay {
-          TilingTouches(space: space, isBoard: true, item: board.window(at:),
-                        border: { Tiling.border(at: $0, in: board.layout.borders) }, frame: { board.layout.frames[$0] },
-                        menu: { menu(for: $0, on: board) }, onEvent: { handle($0, on: board) })
+          TilingTouches(space: space, isBoard: true, lifts: !selecting, item: board.window(at:),
+                        border: { selecting ? nil : Tiling.border(at: $0, in: board.layout.borders) },
+                        frame: { board.layout.frames[$0] }, menu: { menu(for: $0, on: board) }, onEvent: { handle($0, on: board) })
         }
         if let rect = board.layout.shelfRect {
           shelf(entries, on: board, in: rect)
@@ -211,6 +214,13 @@ struct SessionsOverview: View {
       .onChange(of: board.shaped, initial: true) { keep(board) }
       .onChange(of: model.isOpen) { keep(board) }
     }
+    // The bar takes its room from the board, so no window hides behind it.
+    .safeAreaInset(edge: .bottom, spacing: 0) {
+      if selecting {
+        selectBar(entries)
+          .transition(.move(edge: .bottom).combined(with: .opacity))
+      }
+    }
     .onChange(of: model.isOpen) { _, open in
       guard !open else { return }
       lift = nil
@@ -257,13 +267,13 @@ struct SessionsOverview: View {
   private func window(_ entry: OverviewEntry, on board: Arrangement) -> some View {
     let lands = landing == entry.id
     if let frame = board.layout.frames[entry.id] {
-      TileWindow(model: model, entry: entry, size: resize?.sizes[entry.id] ?? frame.size)
+      TileWindow(model: model, entry: entry, checked: checked(entry), size: resize?.sizes[entry.id] ?? frame.size)
         .frame(width: frame.width, height: frame.height)
         .position(x: frame.midX, y: frame.midY)
         .transaction { if lands { $0.animation = nil } }
         .opacity(lift?.id == entry.id ? Self.liftedOpacity : 1)
         .transition(.scale(scale: 0.9).combined(with: .opacity))
-        .modifier(SessionAccessibility(entry: entry, open: { model.space?.zoom(into: entry.tab) },
+        .modifier(SessionAccessibility(entry: entry, checked: checked(entry), open: { open(entry, fromTile: true) },
                                        actions: actions(for: entry) + arranging(entry, on: board)))
     }
   }
@@ -276,19 +286,20 @@ struct SessionsOverview: View {
       ZStack(alignment: .topLeading) {
         ForEach(entries) { entry in
           if let frame = chips[entry.id] {
-            TileChip(entry: entry)
+            TileChip(entry: entry, checked: checked(entry))
               .frame(width: frame.width, height: frame.height)
               .opacity(lift?.id == entry.id ? Self.liftedOpacity : 1)
               .position(x: frame.midX, y: frame.midY)
               .transition(.opacity)
-              .modifier(SessionAccessibility(entry: entry, open: { model.space?.zoom(into: entry.tab, fromTile: false) },
+              .modifier(SessionAccessibility(entry: entry, checked: checked(entry), open: { open(entry, fromTile: false) },
                                              actions: actions(for: entry) + moves(for: entry)))
           }
         }
       }
       .frame(width: rect.width, height: board.layout.shelfLength, alignment: .topLeading)
       .overlay {
-        TilingTouches(space: space, isBoard: false, item: { point in chips.first { $0.value.contains(point) }?.key },
+        TilingTouches(space: space, isBoard: false, lifts: !model.sessionsSelecting,
+                      item: { point in chips.first { $0.value.contains(point) }?.key },
                       border: { _ in nil }, frame: { chips[$0] }, menu: { menu(for: $0, on: board) },
                       onEvent: { handle($0, on: board) })
       }
@@ -297,6 +308,42 @@ struct SessionsOverview: View {
     .scrollIndicatorsFlash(onAppear: true)
     .frame(width: rect.width, height: rect.height)
     .position(x: rect.midX, y: rect.midY)
+  }
+
+  /// Select mode's checkbox for `entry`; nil outside it.
+  private func checked(_ entry: OverviewEntry) -> Bool? {
+    model.sessionsSelecting ? model.sessionsSelection.contains(entry.id) : nil
+  }
+
+  /// A tap on `entry`: enters its session, or while selecting checks or unchecks it.
+  private func open(_ entry: OverviewEntry, fromTile: Bool) {
+    guard model.sessionsSelecting else {
+      model.space?.zoom(into: entry.tab, fromTile: fromTile)
+      return
+    }
+    withAnimation(Chrome.quick) {
+      if model.sessionsSelection.remove(entry.id) == nil { model.sessionsSelection.insert(entry.id) }
+    }
+  }
+
+  /// Clear marks the checked sessions' stops seen; Close closes their tabs
+  /// (their tmux sessions keep running, as a window's Close leaves them).
+  private func selectBar(_ entries: [OverviewEntry]) -> some View {
+    let picked = entries.filter { model.sessionsSelection.contains($0.id) }
+    let unread = picked.count { $0.agent?.unread == true }
+    let anyUnread = entries.contains { $0.agent?.unread == true }
+    return SessionSelectBar(unread: anyUnread ? unread : nil, count: picked.count, clear: {
+      withAnimation(Chrome.spring) { model.sessionsSelecting = false }
+      for entry in picked {
+        guard let host = entry.tab.target, let name = entry.tab.tmuxSession else { continue }
+        TmuxStore.shared.markSeen(session: name, on: host)
+      }
+    }, close: {
+      withAnimation(Chrome.spring) {
+        model.sessionsSelecting = false
+        for entry in picked { entry.owner.close(entry.tab) }
+      }
+    })
   }
 
   /// The hold menu of `id`'s window or chip.
@@ -451,7 +498,7 @@ struct SessionsOverview: View {
     switch event {
     case .tap(let id):
       guard lift == nil, resize == nil, let entry = board.entry(id) else { return }
-      model.space?.zoom(into: entry.tab, fromTile: board.layout.frames[id] != nil)
+      open(entry, fromTile: board.layout.frames[id] != nil)
 
     case .lift(let id, let point):
       // Another window's session stays where it is; its actions still show.
@@ -538,6 +585,8 @@ private extension Tiling.Edge {
 /// What VoiceOver reads and offers for a window or a chip.
 private struct SessionAccessibility: ViewModifier {
   let entry: OverviewEntry
+  /// Select mode's checkbox; nil outside it.
+  let checked: Bool?
   let open: () -> Void
   let actions: [WindowAction]
 
@@ -546,11 +595,13 @@ private struct SessionAccessibility: ViewModifier {
       .accessibilityElement(children: .ignore)
       .accessibilityLabel("\(entry.tab.sessionName), \(entry.tab.hostName ?? "local")")
       .accessibilityValue(entry.agent.flatMap { TileState.word(for: $0) } ?? "")
-      .accessibilityAddTraits(.isButton)
+      .accessibilityAddTraits(checked == true ? [.isButton, .isSelected] : .isButton)
       .accessibilityAction { open() }
       .accessibilityActions {
-        ForEach(actions) { action in
-          Button(action.title, action: action.run)
+        if checked == nil {
+          ForEach(actions) { action in
+            Button(action.title, action: action.run)
+          }
         }
       }
   }
@@ -560,6 +611,8 @@ private struct SessionAccessibility: ViewModifier {
 private struct TileWindow: View {
   let model: MenuModel
   let entry: OverviewEntry
+  /// Select mode's checkbox; nil outside it.
+  let checked: Bool?
   /// The size that sets the screen's type: the window's, or its size when a border drag began.
   let size: CGSize
   @Environment(\.displayScale) private var displayScale
@@ -572,7 +625,7 @@ private struct TileWindow: View {
     let _ = model.revision
     let tab = entry.tab
     VStack(spacing: 0) {
-      TileTitleBar(entry: entry)
+      TileTitleBar(entry: entry, checked: checked)
         .frame(height: Self.bar)
       ThumbnailView(source: { tab.current }, renderer: model.thumbnails, fonts: fonts)
         .opacity(model.zooming == tab.id ? 0 : 1)
@@ -581,13 +634,20 @@ private struct TileWindow: View {
     .clipShape(RoundedRectangle(cornerRadius: Chrome.Radius.tile, style: .continuous))
     .overlay {
       RoundedRectangle(cornerRadius: Chrome.Radius.tile, style: .continuous)
-        .strokeBorder(border, lineWidth: entry.needsYou || entry.isCurrent ? 1.5 : 1)
+        .strokeBorder(border, lineWidth: lineWidth)
     }
   }
 
-  /// Needs you is the one loud signal; the window the panel opened from has the text colour.
+  /// Needs you is the one loud signal; the window the panel opened from has
+  /// the text colour, and while selecting a checked window has it instead.
   private var border: Color {
-    entry.needsYou ? Chrome.needsYou : entry.isCurrent ? Chrome.fg : Chrome.line2
+    if checked == true { return Chrome.fg }
+    if entry.needsYou { return Chrome.needsYou }
+    return checked == nil && entry.isCurrent ? Chrome.fg : Chrome.line2
+  }
+
+  private var lineWidth: CGFloat {
+    checked == true ? 2 : entry.needsYou || (checked == nil && entry.isCurrent) ? 1.5 : 1
   }
 
   /// The session's every column across the screen, down to legible type;
@@ -601,10 +661,11 @@ private struct TileWindow: View {
   }
 }
 
-/// Name, host and state, the state over its wash. When narrow, the host goes
-/// first, then the needs-you pill shrinks to a dot.
+/// Name, host and state, the state over its wash, after Select's checkbox.
+/// When narrow, the host goes first, then the needs-you pill shrinks to a dot.
 private struct TileTitleBar: View {
   let entry: OverviewEntry
+  let checked: Bool?
 
   var body: some View {
     ViewThatFits(in: .horizontal) {
@@ -624,6 +685,11 @@ private struct TileTitleBar: View {
 
   private func row(host: Bool, compact: Bool) -> some View {
     HStack(spacing: 6) {
+      if let checked {
+        SelectCheck(checked: checked)
+          .font(Chrome.symbol(.control))
+          .transition(.move(edge: .leading).combined(with: .opacity))
+      }
       if let pane = entry.pane {
         Text(pane == 0 ? "L" : "R")
           .font(Chrome.font(.caption, .semibold))
@@ -695,23 +761,42 @@ private struct TileState: View {
   }
 }
 
+/// Select mode's checkbox on a window or chip.
+private struct SelectCheck: View {
+  let checked: Bool
+
+  var body: some View {
+    Image(systemName: checked ? "checkmark.circle.fill" : "circle")
+      .foregroundStyle(checked ? Chrome.fg : Chrome.muted)
+  }
+}
+
 /// A session without a window: its name on the shelf, after the state its
-/// window's title bar would show, and a window mark when another window has it.
+/// window's title bar would show, and a window mark when another window has
+/// it; while selecting, a checkbox first.
 private struct TileChip: View {
   let entry: OverviewEntry
+  var checked: Bool?
 
   private static let glyph: CGFloat = 15
 
-  /// The chip's width: its name in the chip's type, with its state and mark when it shows them.
-  @MainActor static func width(of entry: OverviewEntry) -> CGFloat {
+  /// The chip's width: its name in the chip's type, with its state and mark
+  /// when it shows them, and with a checkbox while selecting.
+  @MainActor static func width(of entry: OverviewEntry, checkbox: Bool) -> CGFloat {
     let name = (entry.tab.sessionName as NSString).size(withAttributes: [.font: Chrome.uiMono(.secondary, .medium)]).width
     let state = entry.agent.flatMap(TileState.word(for:)) == nil ? 0 : Self.glyph + 6
     let mark = entry.inOtherWindow ? Self.glyph + 6 : 0
-    return (name + state + mark + 2 * Chrome.Space.m).rounded(.up)
+    let check = checkbox ? Self.glyph + 6 : 0
+    return (name + state + mark + check + 2 * Chrome.Space.m).rounded(.up)
   }
 
   var body: some View {
     HStack(spacing: 6) {
+      if let checked {
+        SelectCheck(checked: checked)
+          .font(Chrome.symbol(.inline))
+          .frame(width: Self.glyph, height: Self.glyph)
+      }
       if entry.inOtherWindow {
         Image(systemName: "macwindow")
           .font(Chrome.font(.caption))
@@ -735,7 +820,11 @@ private struct TileChip: View {
       }
     }
     .overlay {
-      if entry.needsYou { Capsule().strokeBorder(Chrome.needsYou, lineWidth: 1.5) }
+      if checked == true {
+        Capsule().strokeBorder(Chrome.fg, lineWidth: 2)
+      } else if entry.needsYou {
+        Capsule().strokeBorder(Chrome.needsYou, lineWidth: 1.5)
+      }
     }
   }
 }
@@ -792,6 +881,8 @@ private struct TilingTouches: UIViewRepresentable {
   let space: BoardSpace
   /// The board's, rather than the shelf's.
   let isBoard: Bool
+  /// A long press lifts; off while selecting.
+  let lifts: Bool
   let item: (CGPoint) -> UUID?
   let border: (CGPoint) -> Tiling.Border?
   let frame: (UUID) -> CGRect?
@@ -807,6 +898,7 @@ private struct TilingTouches: UIViewRepresentable {
 
   func updateUIView(_ view: TilingTouchView, context: Context) {
     view.space = space
+    view.lifts = lifts
     view.item = item
     view.border = border
     view.frameOfItem = frame
@@ -836,6 +928,10 @@ final class TilingTouchView: UIView, UIGestureRecognizerDelegate, @preconcurrenc
   /// Hit-testing and the edit menu use the view's own coordinates; events
   /// carry points in the board's.
   var space: BoardSpace?
+  /// A long press lifts; off while selecting, where a press does nothing.
+  var lifts = true {
+    didSet { press.isEnabled = lifts }
+  }
   var item: (CGPoint) -> UUID? = { _ in nil }
   var border: (CGPoint) -> Tiling.Border? = { _ in nil }
   var frameOfItem: (UUID) -> CGRect? = { _ in nil }

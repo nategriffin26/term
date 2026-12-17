@@ -168,28 +168,13 @@ struct TmuxTab: View {
     let picked = selected(store)
     let count = picked.reduce(0) { $0 + $1.1.count }
     let unread = picked.reduce(0) { total, pick in total + pick.1.count { store.agent(pick.0.serverKey, $0.id)?.unread == true } }
-    return HStack(spacing: Chrome.Space.m) {
-      if store.unreadCount > 0 {
-        Button { clearSelected(store) } label: {
-          Text(unread > 0 ? "Clear \(unread)" : "Clear").frame(maxWidth: .infinity)
-        }
-        .buttonStyle(CapsuleButtonStyle())
-        .disabled(unread == 0)
-        .opacity(unread == 0 ? 0.4 : 1)
-      }
-      Button { confirming = true } label: {
-        Text(count > 0 ? "Close \(count)" : "Close").frame(maxWidth: .infinity)
-      }
-      .buttonStyle(CapsuleButtonStyle(kind: .destructive))
-      .disabled(count == 0)
-      .opacity(count == 0 ? 0.4 : 1)
+    return SessionSelectBar(unread: store.unreadCount > 0 ? unread : nil, count: count, clear: { clearSelected(store) },
+                            close: { confirming = true })
       .confirmationDialog(count == 1 ? "Close 1 tmux session?" : "Close \(count) tmux sessions?",
                           isPresented: $confirming, titleVisibility: .visible) {
         Button("Close \(count)", role: .destructive) { closeSelected(store) }
         Button("Cancel", role: .cancel) {}
       }
-    }
-    .padding(Chrome.Space.m)
   }
 
   /// Every listed session's row id: what Select's All checks.

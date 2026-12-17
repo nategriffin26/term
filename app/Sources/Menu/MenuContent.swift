@@ -78,8 +78,21 @@ struct MenuHeader: View {
         }
       }
       if model.tab == .sessions, model.sessionsPage == .overview {
-        CircleButton(symbol: "plus", label: "New Session") { model.sessionsPage = .new }
+        if model.sessionsSelecting {
+          let all = Set(model.groups.flatMap { $0.tabs.map(\.id) })
+          let checkedAll = !all.isEmpty && model.sessionsSelection.isSuperset(of: all)
+          headerButton(checkedAll ? "None" : "All") {
+            withAnimation(Chrome.quick) { model.sessionsSelection = checkedAll ? [] : all }
+          }
           .transition(.opacity)
+        }
+        headerButton(model.sessionsSelecting ? "Done" : "Select", chosen: model.sessionsSelecting) {
+          withAnimation(Chrome.spring) { model.sessionsSelecting.toggle() }
+        }
+        if !model.sessionsSelecting {
+          CircleButton(symbol: "plus", label: "New Session") { model.sessionsPage = .new }
+            .transition(.opacity)
+        }
       }
       CircleButton(symbol: "xmark", label: "Close") { model.space?.closeMenu() }
     }
@@ -144,6 +157,36 @@ struct MenuHeader: View {
       }
     }
     .padding(Chrome.Space.xs)
+  }
+}
+
+/// Select mode's actions under a tab's sessions: Clear their unseen stops, and Close them.
+struct SessionSelectBar: View {
+  /// Checked sessions with a stop he hasn't seen; nil hides Clear, when none anywhere has one.
+  let unread: Int?
+  /// Checked sessions.
+  let count: Int
+  let clear: () -> Void
+  let close: () -> Void
+
+  var body: some View {
+    HStack(spacing: Chrome.Space.m) {
+      if let unread {
+        Button(action: clear) {
+          Text(unread > 0 ? "Clear \(unread)" : "Clear").frame(maxWidth: .infinity)
+        }
+        .buttonStyle(CapsuleButtonStyle())
+        .disabled(unread == 0)
+        .opacity(unread == 0 ? 0.4 : 1)
+      }
+      Button(action: close) {
+        Text(count > 0 ? "Close \(count)" : "Close").frame(maxWidth: .infinity)
+      }
+      .buttonStyle(CapsuleButtonStyle(kind: .destructive))
+      .disabled(count == 0)
+      .opacity(count == 0 ? 0.4 : 1)
+    }
+    .padding(Chrome.Space.m)
   }
 }
 

@@ -501,14 +501,16 @@ final class TmuxStore {
     Task { _ = await RemoteExec.run(Tab.spec(for: host), command) }
   }
 
+  /// He has seen the stops of tmux session `name` on `host`'s server.
+  func markSeen(session name: String, on host: Host) {
+    let host = speaker(for: host)
+    markSeen((agents[host.serverKey] ?? [:]).filter { $0.value.session == name }.map(\.key), on: host)
+  }
+
   /// A session he is looking at (focused in a Term window in front) has
   /// nothing new for him.
   func seeViewed() {
-    for (viewed, name) in SpaceController.viewedTmuxSessions {
-      let host = speaker(for: viewed)
-      let ids = (agents[host.serverKey] ?? [:]).filter { $0.value.unread && $0.value.session == name }.map(\.key)
-      if !ids.isEmpty { markSeen(ids, on: host) }
-    }
+    for (viewed, name) in SpaceController.viewedTmuxSessions { markSeen(session: name, on: viewed) }
   }
 
   private func show(_ screen: String, of session: Tmux.Session, key: String) {
