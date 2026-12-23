@@ -164,6 +164,8 @@ const s = {
   agents: new Map(),
   /** A turn ended and omp may be about to go idle: { kind, last, deadline }. */
   ending: undefined,
+  /** Its latest turn ended and no new one has begun, also while omp waits for its subagents to go on by itself. */
+  over: false,
   written: "",
   lastWrite: 0,
   timer: undefined,
@@ -217,8 +219,8 @@ function activity() {
   const still = subs.filter(({ job, agent }) => agent ? silent(agent, agent.at) : Date.now() - job.startTime > STEP_SILENCE_MS).length;
   const cmds = running.length - subs.length;
   const own = agentOf("");
-  // After its last message it waits only for its subagents (settle), whatever commands it left running.
-  const over = s.ending !== undefined;
+  // Between turns it waits only for its subagents, whatever commands it left running.
+  const over = s.over;
   const waits = over || own.waits.size > 0;
   let stuck;
   if (waits && still < subs.length) stuck = false;
@@ -667,6 +669,7 @@ function start(api, ctx) {
   s.api = api;
   s.ctx = ctx;
   s.ending = undefined;
+  s.over = false;
   s.q = s.opts = s.doing = s.last = s.took = s.stop = undefined;
   s.state = ctx.isIdle?.() === false ? "working" : "idle";
   s.since = now();
@@ -785,6 +788,7 @@ export default function termAgent(pi) {
 
   on("agent_start", () => {
     s.ending = undefined;
+    s.over = false;
     cancel(s.settle);
     if (s.state !== "working") s.workStart = now();
     // The answer and duration describe the turn that ended; a new one starts without them.
@@ -795,7 +799,9 @@ export default function termAgent(pi) {
   });
 
   on("agent_end", (e) => {
-    if (e.willContinue === true) return;
+    s.over = true;
+    // omp goes on by itself, at once or when a subagent it left running reports.
+    if (e.willContinue === true) return changed(true);
     const messages = Array.isArray(e.messages) ? e.messages : [];
     const final = [...messages].reverse().find((m) => m?.role === "assistant");
     s.ending = { kind: stopKind(final), last: cut(textOf(final), 280), deadline: Date.now() + SETTLE_MAX_MS };

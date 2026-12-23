@@ -156,7 +156,7 @@ describe("what works for a session", () => {
   test("after its last message only its subagents count, each to its own limit, whatever command it left running", async () => {
     const { h, ctx, sub, read } = await session([task("A"), bash]);
     await h.emit("tool_execution_start", { toolName: "wait", toolCallId: "a" }, sub("A"));
-    await h.emit("agent_end", { messages: [assistant("stop")] }, ctx);
+    await h.emit("agent_end", { messages: [assistant("stop")], willContinue: true }, ctx);
     expect(await read()).toEqual({ state: "working", subs: 1, cmds: 1, wait: 1 });
     expect(h.agent.ids).toEqual(["A"]);
     await h.tick(16 * MIN);
