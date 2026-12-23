@@ -147,8 +147,8 @@ enum TmuxList {
   enum Status: Equatable {
     /// Time since its last output: a shell, a server, an agent at rest.
     case age(String)
-    /// An agent at work, and how long it has run.
-    case working(elapsed: String)
+    /// An agent at work, how it is at it, and how long it has run.
+    case working(AgentInfo.Activity, elapsed: String)
     /// It waits on him until he answers, seen or not: "Asks you", "Approve".
     case waits(String)
     case finished
@@ -173,6 +173,19 @@ enum TmuxList {
     }
   }
 
+  /// The state in words, with what works for a working agent.
+  static func word(for agent: AgentInfo) -> String? {
+    guard agent.state == .working else { return stateWord(agent.state) }
+    switch agent.activity {
+    case .alone: return stateWord(.working)
+    case .result: return "Waiting on a result"
+    case .stuck: return "No progress"
+    case .helpers(_, let moving, let stalled):
+      let working = moving == 0 ? "Working" : moving == 1 ? "1 helper working" : "\(moving) helpers working"
+      return stalled == 0 ? working : "\(working), \(stalled) stopped"
+    }
+  }
+
   /// A row's right edge. A stop reads as its word until he has seen it,
   /// then as its age; a question waits until it is answered.
   static func status(_ agent: AgentInfo?, _ session: Tmux.Session, now: Date) -> Status {
@@ -180,7 +193,7 @@ enum TmuxList {
     guard let agent else { return resting }
     switch agent.state {
     case .working:
-      return .working(elapsed: age(agent.since ?? session.lastActivity, now: now))
+      return .working(agent.activity, elapsed: age(agent.since ?? session.lastActivity, now: now))
     case .ask, .approval: return .waits(stateWord(agent.state) ?? "")
     case .idle: return resting
     case .done, .error, .aborted, .exited:
@@ -198,7 +211,7 @@ enum TmuxList {
   static func wash(_ agent: AgentInfo?) -> StateWash.Tone? {
     guard let agent else { return nil }
     switch agent.state {
-    case .working: return .working
+    case .working: return agent.activity == .stuck ? nil : .working
     case .done where agent.unread: return .finished
     default: return nil
     }

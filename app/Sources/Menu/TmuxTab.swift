@@ -339,7 +339,7 @@ private struct TmuxRow: View {
 }
 
 /// A row's right edge: a pill when the agent waits on him, a check when it
-/// finished, WorkingMark and how long it has run while it works, else an
+/// finished, ActivityMark and how long it has run while it works, else an
 /// age. The row's wash (TmuxList.wash) sits behind finished and working.
 private struct TmuxStatusView: View {
   let status: TmuxList.Status
@@ -351,9 +351,9 @@ private struct TmuxStatusView: View {
         .font(Chrome.font(.secondary, .medium))
         .monospacedDigit()
         .foregroundStyle(Chrome.muted)
-    case .working(let elapsed):
+    case .working(let activity, let elapsed):
       HStack(spacing: Chrome.Space.s) {
-        WorkingMark()
+        ActivityMark(activity: activity)
         Text(elapsed)
           .font(Chrome.font(.secondary, .medium))
           .monospacedDigit()
@@ -504,7 +504,7 @@ private struct TmuxAgentPreview: View {
         Text(session.name)
           .font(Chrome.mono(TmuxTab.nameStep, .medium))
           .foregroundStyle(Chrome.fg)
-        if let word = TmuxList.stateWord(agent.state) {
+        if let word = TmuxList.word(for: agent) {
           Text(word)
             .font(Chrome.font(.secondary, .medium))
             .foregroundStyle([.error, .exited].contains(agent.state) ? Chrome.bad : Chrome.accent)

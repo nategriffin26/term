@@ -259,6 +259,20 @@ final class TmuxListTests: XCTestCase {
     XCTAssertEqual(TmuxList.status(nil, quiet, now: now), .age("25m"), "a shell")
   }
 
+  func testAWorkingAgentsWordsSayWhatWorksForIt() {
+    var busy = agent(.working)
+    XCTAssertEqual(TmuxList.word(for: busy), "Working")
+    (busy.subagents, busy.stalledSubagents, busy.waits) = (3, 1, true)
+    XCTAssertEqual(TmuxList.word(for: busy), "2 helpers working, 1 stopped")
+    busy.subagents = 0
+    busy.stalledSubagents = 0
+    XCTAssertEqual(TmuxList.word(for: busy), "Waiting on a result")
+    XCTAssertEqual(TmuxList.wash(busy), .working)
+    busy.stuck = true
+    XCTAssertEqual(TmuxList.word(for: busy), "No progress")
+    XCTAssertNil(TmuxList.wash(busy), "a stuck agent has no working wash")
+  }
+
   /// Bug it catches: entering a session (which marks it seen) hides that
   /// omp still waits on an unanswered question.
   func testAQuestionWaitsUntilAnsweredSeenOrNot() {
@@ -284,7 +298,7 @@ final class TmuxListTests: XCTestCase {
   /// Bug it catches: a working agent's time counted from the session's last
   /// output (seconds ago while it prints) instead of when the turn began.
   func testWorkingShowsTimeSinceItBegan() {
-    XCTAssertEqual(TmuxList.status(agent(.working, since: 720), quiet, now: now), .working(elapsed: "12m"))
+    XCTAssertEqual(TmuxList.status(agent(.working, since: 720), quiet, now: now), .working(.alone, elapsed: "12m"))
   }
 
   /// Bug it catches: every agent row grows a second line (or a stop he

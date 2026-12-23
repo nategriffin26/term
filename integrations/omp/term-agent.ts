@@ -8,8 +8,10 @@
 //   rewrites it every 30 s) · pid · title · doing (current step) · todo [done, total, current] · q and opts (the
 //   question and its choices, or the tool waiting for approval) · last (the final answer, cut) · took (seconds the
 //   turn ran) · stop {at, why} (the last time it stopped for you) · model · think · ctx (% of the context window) ·
-//   cost (USD, subagents included) · subs (subagents running) · cwd · branch · n (grows whenever `@messages` changes,
-//   so a reader polling `@agent` sees a new message or decision)
+//   cost (USD, subagents included) · subs (subagents running) · still (how many of those have stopped making
+//   progress) · cmds (background commands running) · wait 1 (its own turn is over or only waits on those) · stuck 1
+//   (nothing in it has made progress for longer than a step or a wait can take) · cwd · branch · n (grows whenever
+//   `@messages` changes, so a reader polling `@agent` sees a new message or decision)
 // Strings are cut short and non-ASCII is \u-escaped, so the value survives a tmux without a UTF-8 locale.
 //
 // It also keeps the Mermaid sources of this session's answers in the pane option `@diagrams`, so Term can draw the
@@ -37,6 +39,10 @@ import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 
 const HEARTBEAT_MS = 30_000;
+/** Silence past these is a stall: a step, and one `wait`, which omp lets block for 30 minutes. Dross's core draws the
+ *  line at the same places (apps/core/src/command/workers.ts, silenceLimit). */
+const STEP_SILENCE_MS = 15 * 60_000;
+const WAIT_SILENCE_MS = 30 * 60_000;
 /** Progress (current step, todo, context, cost) is written at most this often; state changes at once. */
 const PROGRESS_MS = 2_000;
 /** After a turn ends, how long to wait for omp to go idle before calling it a stop. */
@@ -154,6 +160,8 @@ const s = {
   took: undefined,
   stop: undefined,
   branch: undefined,
+  /** Each agent in this process by registry id, this session as "": when it last did anything, and its open waits. */
+  agents: new Map(),
   /** A turn ended and omp may be about to go idle: { kind, last, deadline }. */
   ending: undefined,
   written: "",
@@ -182,6 +190,38 @@ function cancel(timer) {
   if (!timer) return;
   if (s.ctx?.clearTimer) s.ctx.clearTimer(timer);
   else clearTimeout(timer);
+}
+
+function agentOf(id) {
+  let agent = s.agents.get(id);
+  if (!agent) s.agents.set(id, (agent = { at: Date.now(), waits: new Set() }));
+  return agent;
+}
+
+/** An event reached an agent: it is alive, and a `wait` it calls is open until its result. */
+function moved(id, event, e) {
+  const agent = agentOf(id);
+  agent.at = Date.now();
+  if (event === "agent_start" || event === "agent_end") agent.waits.clear();
+  if (e?.toolName !== "wait") return;
+  if (event === "tool_execution_start") agent.waits.add(e.toolCallId);
+  else if (event === "tool_execution_end") agent.waits.delete(e.toolCallId);
+}
+
+const silent = (agent, since) => Date.now() - since > (agent.waits.size ? WAIT_SILENCE_MS : STEP_SILENCE_MS);
+
+/** What works for this session, and whether any of it still moves: `subs`, `still`, `cmds`, `wait` and `stuck`. */
+function activity() {
+  const running = s.ctx?.getAsyncJobSnapshot?.()?.running ?? [];
+  const subs = running.filter((job) => job?.type === "task").map((job) => ({ job, agent: s.agents.get(job.agentId ?? job.id) }));
+  const still = subs.filter(({ job, agent }) => agent ? silent(agent, agent.at) : Date.now() - job.startTime > STEP_SILENCE_MS).length;
+  const cmds = running.length - subs.length;
+  const own = agentOf("");
+  const waits = own.waits.size > 0 || s.ending !== undefined;
+  // While it waits, its helpers' progress is its own.
+  const since = waits ? Math.max(own.at, ...subs.map(({ agent }) => agent?.at ?? 0)) : own.at;
+  const stuck = waits && subs.length && !cmds ? still === subs.length : silent(own, since);
+  return { subs: subs.length, still, cmds, wait: waits ? 1 : 0, stuck: stuck ? 1 : 0 };
 }
 
 function payload() {
@@ -213,8 +253,13 @@ function payload() {
     if (cost > 0) put("cost", cost);
   } catch {}
   try {
-    const subs = ctx?.getAsyncJobSnapshot?.()?.running?.filter((j) => j?.type === "task").length;
-    if (subs) put("subs", subs);
+    if (s.state === "working") {
+      const { subs, cmds, ...rest } = activity();
+      if (subs) put("subs", subs);
+      // Said even when none run: core tells "no command" from an extension too old to say.
+      put("cmds", cmds);
+      for (const [key, value] of Object.entries(rest)) if (value) put(key, value);
+    }
   } catch {}
   put("cwd", ctx?.cwd);
   put("branch", s.branch);
@@ -613,6 +658,7 @@ function refreshBranch() {
 
 /** The session's state as it stands: a fresh start, a resume, or a switch. */
 function start(api, ctx) {
+  s.agents.clear();
   s.api = api;
   s.ctx = ctx;
   s.ending = undefined;
@@ -708,7 +754,10 @@ export default function termAgent(pi) {
   const main = (ctx) => ctx?.agent?.kind !== "sub" && (ctx?.mode === undefined || ctx.mode === "tui");
   const on = (event, handler) =>
     pi.on(event, async (e, ctx) => {
-      if (!main(ctx) || s.closing) return;
+      if (s.closing) return;
+      const sub = ctx?.agent?.kind === "sub";
+      if (sub || main(ctx)) moved(sub ? ctx.agent.id : "", event, e);
+      if (!main(ctx)) return;
       try {
         if (event !== "session_start" && event !== "session_switch" && ctx) s.ctx = ctx;
         handler(e ?? {}, ctx);
@@ -746,6 +795,7 @@ export default function termAgent(pi) {
     const final = [...messages].reverse().find((m) => m?.role === "assistant");
     s.ending = { kind: stopKind(final), last: cut(textOf(final), 280), deadline: Date.now() + SETTLE_MAX_MS };
     s.title = pi.getSessionName?.() ?? s.title;
+    changed(true);
     waitForIdle();
   });
 
@@ -775,10 +825,8 @@ export default function termAgent(pi) {
       return;
     }
     const doing = cut(e.intent, 80);
-    if (doing && doing !== s.doing) {
-      s.doing = doing;
-      changed(true);
-    }
+    if (doing) s.doing = doing;
+    if (doing || e.toolName === "wait") changed(true);
   });
 
   on("tool_execution_end", (e) => {
@@ -791,7 +839,7 @@ export default function termAgent(pi) {
         s.todo = todo;
         changed(true);
       }
-    }
+    } else if (e.toolName === "wait") changed(true);
   });
 
   on("tool_approval_requested", (e) => stopFor("approval", cut(e.toolName, 40)));

@@ -151,3 +151,49 @@ final class WorkingMarkTests: XCTestCase {
     return view.subviews.lazy.compactMap { self.find(in: $0) }.first
   }
 }
+
+/// The mark of an agent with subagents or a command at work for it.
+@MainActor
+final class OrbitMarkTests: XCTestCase {
+  private func mark(_ activity: AgentInfo.Activity, moving: Bool = true) -> (OrbitMarkView, UIWindow) {
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 200, height: 200))
+    window.isHidden = false
+    let view = OrbitMarkView(frame: CGRect(x: 0, y: 0, width: OrbitMarkView.side, height: OrbitMarkView.side))
+    window.addSubview(view)
+    view.layoutIfNeeded()
+    view.show(activity, moving: moving)
+    return (view, window)
+  }
+
+  private func turns(_ view: OrbitMarkView) -> Bool {
+    view.layer.sublayers?.contains { $0.animation(forKey: "turn") != nil } ?? false
+  }
+
+  // Bug: the ring says a number that isn't the helpers', or a stopped helper among many is not drawn.
+  func testOneDotPerHelperAndAStoppedOneAlwaysShows() {
+    let (view, window) = mark(.helpers(own: false, moving: 3, stalled: 1))
+    let warn = UIColor(cgColor: Chrome.UI.warn.resolvedColor(with: view.traitCollection).cgColor).argb
+    func amber() -> Int { view.helpers.filter { $0.backgroundColor.map { UIColor(cgColor: $0).argb } == warn }.count }
+    XCTAssertEqual(view.helpers.count, 4)
+    XCTAssertEqual(amber(), 1)
+    view.show(.helpers(own: false, moving: 20, stalled: 1), moving: true)
+    XCTAssertEqual(view.helpers.count, 8)
+    XCTAssertEqual(amber(), 1)
+    view.show(.result, moving: true)
+    XCTAssertTrue(view.helpers.isEmpty)
+    withExtendedLifetime(window) {}
+  }
+
+  // Bug: the ring turns while nothing on it moves, or keeps turning off screen.
+  func testItTurnsOnlyWhileSomethingWorksAndItIsSeen() {
+    let (view, window) = mark(.helpers(own: false, moving: 2, stalled: 0))
+    XCTAssertTrue(turns(view))
+    view.show(.helpers(own: true, moving: 0, stalled: 2), moving: true)
+    XCTAssertFalse(turns(view))
+    view.show(.result, moving: true)
+    XCTAssertTrue(turns(view))
+    view.show(.result, moving: false)
+    XCTAssertFalse(turns(view))
+    withExtendedLifetime(window) {}
+  }
+}

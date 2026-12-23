@@ -20,7 +20,8 @@ function harness({ options = {} as Record<string, string>, branch = [] as object
   let clock = 1_792_987_200_100;
   let held = false;
   let seen = 0;
-  let agent: { state: string; stop: { at: number; why: string }; n?: number } | undefined;
+  let agent: { state: string; stop: { at: number; why: string }; n?: number; subs?: number; still?: number; cmds?: number; wait?: number; stuck?: number } | undefined;
+  let heartbeat = () => {};
   const pending: Array<() => void> = [];
   const commands: string[][] = [];
   const timers = new Map<object, () => void>();
@@ -32,7 +33,7 @@ function harness({ options = {} as Record<string, string>, branch = [] as object
     models: { resolve: (spec: string) => (decider && spec === "anthropic/claude-haiku-5-5" ? { provider: "anthropic", id: "claude-haiku-5-5" } : undefined) },
     modelRegistry: { getApiKey: key },
     setTimeout(fn: () => void) { const id = {}; timers.set(id, fn); return id; },
-    setInterval() { return {}; }, clearTimer(id: object) { timers.delete(id); },
+    setInterval(fn: () => void) { heartbeat = fn; return {}; }, clearTimer(id: object) { timers.delete(id); },
   };
   const pi = { on: (name: string, fn: Function) => handlers.set(name, fn) };
   vm.runInNewContext(source + "\ntermAgent(pi);", {
@@ -62,6 +63,7 @@ function harness({ options = {} as Record<string, string>, branch = [] as object
     },
   });
   return {
+    ctx,
     commands,
     /** The decider's requests. */
     asked,
@@ -75,6 +77,7 @@ function harness({ options = {} as Record<string, string>, branch = [] as object
     get seen() { return seen; },
     /** The pane's options as tmux would hold them now. */
     options,
+    beat: () => heartbeat(),
     hold() { held = true; },
     release() { held = false; for (const finish of pending.splice(0)) finish(); },
     async tick(ms = 0) {
@@ -93,6 +96,71 @@ async function finish(h: EventHarness, messages: object[]) {
   await h.tick();
   await h.tick();
 }
+
+// Dec 22 2026: a worker waiting on eight busy subagents, or on a test run, looked the same as an idle one.
+describe("what works for a session", () => {
+  const MIN = 60_000;
+  async function session(running: object[]) {
+    const h = harness();
+    const ctx = { ...h.ctx, isIdle: () => false, getAsyncJobSnapshot: () => ({ running }) };
+    const sub = (id: string) => ({ ...ctx, agent: { kind: "sub", id } });
+    await h.emit("session_start", {}, ctx);
+    await h.emit("agent_start", {}, ctx);
+    const read = async () => {
+      h.beat();
+      await h.tick();
+      const { state, subs, still, cmds, wait, stuck } = h.agent;
+      return { state, subs, still, cmds, wait, stuck };
+    };
+    return { h, ctx, sub, read };
+  }
+  const task = (agentId: string) => ({ type: "task", id: `job-${agentId}`, agentId, startTime: 0 });
+  const bash = { type: "bash", id: "xcodebuild", startTime: 0 };
+
+  test("a wait on subagents counts them, and the ones gone silent", async () => {
+    const { h, ctx, sub, read } = await session([task("A"), task("B")]);
+    await h.emit("tool_execution_start", { toolName: "wait", toolCallId: "w" }, ctx);
+    await h.emit("turn_end", {}, sub("A"));
+    await h.emit("turn_end", {}, sub("B"));
+    expect(await read()).toEqual({ state: "working", subs: 2, cmds: 0, wait: 1 });
+    await h.tick(10 * MIN);
+    await h.emit("turn_end", {}, sub("A"));
+    await h.tick(6 * MIN);
+    expect(await read()).toEqual({ state: "working", subs: 2, still: 1, cmds: 0, wait: 1 });
+    await h.tick(10 * MIN);
+    expect(await read()).toEqual({ state: "working", subs: 2, still: 2, cmds: 0, wait: 1, stuck: 1 });
+  });
+
+  test("a subagent inside its own wait may stay silent as long as one wait can", async () => {
+    const { h, ctx, sub, read } = await session([task("A")]);
+    await h.emit("tool_execution_start", { toolName: "wait", toolCallId: "w" }, ctx);
+    await h.emit("tool_execution_start", { toolName: "wait", toolCallId: "a" }, sub("A"));
+    await h.tick(29 * MIN);
+    expect((await read()).still).toBeUndefined();
+    await h.tick(2 * MIN);
+    expect(await read()).toMatchObject({ still: 1, stuck: 1 });
+  });
+
+  test("a wait on a command is not stuck until it outlasts one wait, and ends with its result", async () => {
+    const { h, ctx, read } = await session([bash]);
+    await h.emit("tool_execution_start", { toolName: "wait", toolCallId: "w" }, ctx);
+    await h.tick(20 * MIN);
+    expect(await read()).toEqual({ state: "working", cmds: 1, wait: 1 });
+    await h.tick(11 * MIN);
+    expect((await read()).stuck).toBe(1);
+    await h.emit("tool_execution_end", { toolName: "wait", toolCallId: "w" }, ctx);
+    expect(await read()).toEqual({ state: "working", cmds: 1 });
+  });
+
+  test("stays working after its last message while a subagent runs, and is stuck once that one freezes", async () => {
+    const { h, ctx, sub, read } = await session([task("A")]);
+    await h.emit("turn_end", {}, sub("A"));
+    await h.emit("agent_end", { messages: [assistant("stop")] }, ctx);
+    expect(await read()).toEqual({ state: "working", subs: 1, cmds: 0, wait: 1 });
+    await h.tick(16 * MIN);
+    expect(await read()).toMatchObject({ state: "working", still: 1, stuck: 1 });
+  });
+});
 
 describe("Term omp stop state", () => {
   test("cancelled tool and pre-model abort never become done without a terminal assistant", async () => {

@@ -54,6 +54,21 @@ final class TmuxAgentTests: XCTestCase {
     XCTAssertFalse(done.fromTitle)
   }
 
+  /// Bug it catches (Dec 22 2026): an agent waiting on busy subagents or a test run reads like any other, and one whose
+  /// subagents have all frozen still reads as busy.
+  func testActivitySaysWhatWorksForIt() {
+    func activity(_ extra: String) -> AgentInfo.Activity? {
+      agents(line(payload: payload(state: "working", extra: extra)))["$0"]?.activity
+    }
+    XCTAssertEqual(activity(#","cmds":0"#), .alone)
+    XCTAssertEqual(activity(#","subs":8,"cmds":0,"wait":1"#), .helpers(own: false, moving: 8, stalled: 0))
+    XCTAssertEqual(activity(#","subs":3,"still":1,"cmds":0"#), .helpers(own: true, moving: 2, stalled: 1))
+    XCTAssertEqual(activity(#","cmds":2,"wait":1"#), .result)
+    XCTAssertEqual(activity(#","subs":1,"still":1,"cmds":1,"wait":1"#), .result, "its command still runs")
+    XCTAssertEqual(activity(#","subs":2,"still":2,"cmds":0,"wait":1,"stuck":1"#), .stuck)
+    XCTAssertEqual(activity(#","subs":2"#), .helpers(own: true, moving: 2, stalled: 0), "an extension from before `wait`")
+  }
+
   func testWorkingCarriesStepTodoAndSubagents() {
     let a = agents(line(payload: payload(state: "working", extra: #","doing":"Running tests","todo":[3,7,"Wire refresh"],"subs":2"#)))["$0"]
     XCTAssertEqual(a?.state, .working)

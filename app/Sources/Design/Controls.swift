@@ -486,6 +486,175 @@ extension EnvironmentValues {
   @Entry var isOnScreen = true
 }
 
+/// A working agent, by what works: WorkingMark alone, the subagents circling it, an arc running round it while it
+/// waits on a command, and an amber clock once nothing moves. Dross draws the same marks for the same worker
+/// (apps/phone/components/thread/worker-status.tsx, kestrel's WorkerMark.swift).
+struct ActivityMark: View {
+  let activity: AgentInfo.Activity
+  @Environment(\.isOnScreen) private var isOnScreen
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @State private var inView = true
+
+  var body: some View {
+    switch activity {
+    case .alone:
+      WorkingMark()
+    case .stuck:
+      Image(systemName: "clock").font(Chrome.symbol(.inline)).foregroundStyle(Chrome.warn)
+    case .helpers, .result:
+      OrbitMarkLayers(activity: activity, moving: isOnScreen && inView && !reduceMotion)
+        .frame(width: OrbitMarkView.side, height: OrbitMarkView.side)
+        .onScrollVisibilityChange(threshold: 0.01) { inView = $0 }
+    }
+  }
+}
+
+private struct OrbitMarkLayers: UIViewRepresentable {
+  let activity: AgentInfo.Activity
+  let moving: Bool
+
+  func makeUIView(context: Context) -> OrbitMarkView { OrbitMarkView() }
+  func updateUIView(_ view: OrbitMarkView, context: Context) { view.show(activity, moving: moving) }
+}
+
+/// The agent as a dot with what works for it around it. Core Animation turns the ring, so a moving mark costs the app
+/// no work per frame.
+final class OrbitMarkView: UIView {
+  static let side: CGFloat = 19
+  static let dot = 0.34 * side
+  static let radius = 0.41 * side
+  static let helper = 0.18 * side
+  static let arc = 0.11 * side
+  static let orbit = 0.045 * side
+  /// The ring holds this many helpers apart; more fill it.
+  static let shown = 8
+  static let helpersPeriod: CFTimeInterval = 9
+  static let arcPeriod: CFTimeInterval = 1.8
+
+  private let centre = CALayer()
+  private let track = CAShapeLayer()
+  /// Turns; holds the helpers' dots or the arc.
+  private let ring = CALayer()
+  private let run = CAShapeLayer()
+  private(set) var helpers: [CALayer] = []
+  private var activity = AgentInfo.Activity.result
+  private var moving = false
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    isUserInteractionEnabled = false
+    centre.bounds.size = CGSize(width: Self.dot, height: Self.dot)
+    centre.cornerRadius = Self.dot / 2
+    ring.bounds.size = CGSize(width: Self.side, height: Self.side)
+    let middle = CGPoint(x: Self.side / 2, y: Self.side / 2)
+    for shape in [track, run] {
+      shape.frame = ring.bounds
+      shape.fillColor = nil
+      shape.path = UIBezierPath(arcCenter: middle, radius: Self.radius, startAngle: -.pi / 2, endAngle: 1.5 * .pi, clockwise: true).cgPath
+    }
+    track.opacity = 0.24
+    run.lineWidth = Self.arc
+    run.lineCap = .round
+    run.strokeEnd = 0.32
+    ring.addSublayer(run)
+    for sublayer in [track, ring, centre] { layer.addSublayer(sublayer) }
+    registerForTraitChanges([AppThemeTrait.self]) { (self: Self, _) in self.updateColour() }
+    show(.result, moving: false)
+  }
+
+  required init?(coder: NSCoder) { fatalError("not used") }
+
+  override var intrinsicContentSize: CGSize { CGSize(width: Self.side, height: Self.side) }
+
+  func show(_ activity: AgentInfo.Activity, moving: Bool) {
+    let changed = activity != self.activity
+    self.activity = activity
+    self.moving = moving
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    if case .helpers(_, let working, let stalled) = activity { place(min(Self.shown, working + stalled)) } else { place(0) }
+    run.isHidden = !helpers.isEmpty
+    track.lineWidth = helpers.isEmpty ? Self.arc : Self.orbit
+    updateColour()
+    CATransaction.commit()
+    if changed { for each in [ring, centre] { each.removeAllAnimations() } }
+    animate()
+  }
+
+  private func place(_ count: Int) {
+    while helpers.count > count { helpers.removeLast().removeFromSuperlayer() }
+    while helpers.count < count {
+      let dot = CALayer()
+      dot.bounds.size = CGSize(width: Self.helper, height: Self.helper)
+      dot.cornerRadius = Self.helper / 2
+      ring.addSublayer(dot)
+      helpers.append(dot)
+    }
+    for (index, dot) in helpers.enumerated() {
+      let angle = 2 * Double.pi * Double(index) / Double(count) - .pi / 2
+      dot.position = CGPoint(x: Self.side / 2 + Self.radius * cos(angle), y: Self.side / 2 + Self.radius * sin(angle))
+    }
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    for each in [centre, ring, track] as [CALayer] { each.position = CGPoint(x: bounds.midX, y: bounds.midY) }
+    CATransaction.commit()
+  }
+
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    animate()
+  }
+
+  /// A layer's CGColor does not follow the app theme by itself.
+  private func updateColour() {
+    let working = Chrome.UI.working.resolvedColor(with: traitCollection).cgColor
+    let warn = Chrome.UI.warn.resolvedColor(with: traitCollection).cgColor
+    centre.backgroundColor = working
+    track.strokeColor = working
+    run.strokeColor = working
+    guard case .helpers(_, let moving, let stalled) = activity else { return }
+    // At least one amber dot when any has stopped, and one plain one when any works.
+    let amber = stalled == 0 ? 0 : max(1, min(stalled, helpers.count - (moving > 0 ? 1 : 0)))
+    for (index, dot) in helpers.enumerated() { dot.backgroundColor = index < helpers.count - amber ? working : warn }
+  }
+
+  private func animate() {
+    let runs = moving && window != nil
+    var period: CFTimeInterval?
+    var breathes = false
+    switch activity {
+    case .helpers(let own, let working, _): (period, breathes) = (working > 0 ? Self.helpersPeriod : nil, own)
+    case .result: period = Self.arcPeriod
+    case .alone, .stuck: break
+    }
+    if runs, let period {
+      if ring.animation(forKey: "turn") == nil {
+        let turn = CABasicAnimation(keyPath: "transform.rotation.z")
+        (turn.fromValue, turn.toValue) = (0, 2 * Double.pi)
+        (turn.duration, turn.repeatCount, turn.isRemovedOnCompletion) = (period, .infinity, false)
+        ring.add(turn, forKey: "turn")
+      }
+    } else {
+      ring.removeAnimation(forKey: "turn")
+    }
+    if runs, breathes {
+      if centre.animation(forKey: "breathe") == nil {
+        let breathe = CABasicAnimation(keyPath: "opacity")
+        (breathe.fromValue, breathe.toValue, breathe.autoreverses) = (1, 0.35, true)
+        (breathe.duration, breathe.repeatCount, breathe.isRemovedOnCompletion) = (0.8, .infinity, false)
+        breathe.timingFunction = .init(name: .easeInEaseOut)
+        centre.add(breathe, forKey: "breathe")
+      }
+    } else {
+      centre.removeAnimation(forKey: "breathe")
+    }
+  }
+}
+
 /// Working: a light spiralling over a 3 × 3 cell of dots, clockwise round the
 /// edge from the top-left to the centre with a fading tail, quickening as it
 /// winds in; the centre holds and exhales before the light starts again. It

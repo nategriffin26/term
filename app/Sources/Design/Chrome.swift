@@ -102,6 +102,7 @@ enum Chrome {
     static var line2: UIColor { tone(\.line2) }
     static var accent: UIColor { tone(\.accent) }
     static var onAccent: UIColor { tone(\.onAccent) }
+    static var warn: UIColor { tone(\.warn) }
     static var bad: UIColor { tone(\.bad) }
     static var overlay: UIColor { tone(\.overlay) }
     static var ok: UIColor { tone(\.ok) }

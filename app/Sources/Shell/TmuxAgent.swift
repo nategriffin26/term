@@ -33,6 +33,24 @@ struct AgentInfo: Equatable, Sendable {
     }
   }
 
+  /// How a working agent is at it, what its mark draws.
+  enum Activity: Equatable, Sendable {
+    /// Its own turn works, alone.
+    case alone
+    /// Subagents work for it; `own` while its own turn works too.
+    case helpers(own: Bool, moving: Int, stalled: Int)
+    /// It waits for one result: a command, a test run, a reply.
+    case result
+    case stuck
+  }
+
+  var activity: Activity {
+    let moving = max(0, subagents - stalledSubagents)
+    if stuck { return .stuck }
+    if moving > 0 || (!waits && stalledSubagents > 0) { return .helpers(own: !waits, moving: moving, stalled: stalledSubagents) }
+    return waits ? .result : .alone
+  }
+
   struct Todo: Equatable, Sendable {
     var done: Int
     var total: Int
@@ -63,7 +81,13 @@ struct AgentInfo: Equatable, Sendable {
   var context: Int?
   /// Dollars spent, subagents included.
   var cost: Double?
+  /// Subagents running, and how many of those have stopped making progress.
   var subagents = 0
+  var stalledSubagents = 0
+  /// Its own turn is over, or only waits on subagents or a command.
+  var waits = false
+  /// Nothing in it has made progress for longer than a step or a wait can take.
+  var stuck = false
   var path: String?
   var branch: String?
   /// Grows whenever its extension changes the pane's `@messages` (MessageRail).
@@ -200,6 +224,9 @@ extension Tmux {
     agent.context = p["ctx"] as? Int
     agent.cost = p["cost"] as? Double
     agent.subagents = p["subs"] as? Int ?? 0
+    agent.stalledSubagents = p["still"] as? Int ?? 0
+    agent.waits = p["wait"] as? Int == 1
+    agent.stuck = p["stuck"] as? Int == 1
     agent.path = p["cwd"] as? String
     agent.branch = p["branch"] as? String
     agent.messageChanges = p["n"] as? Int

@@ -725,7 +725,7 @@ private struct TileTitleBar: View {
 }
 
 /// An agent's state at a title bar's end: needs you as the accent pill (a dot
-/// when narrow), working as WorkingMark, an unseen stop as its glyph.
+/// when narrow), working as ActivityMark, an unseen stop as its glyph.
 private struct TileState: View {
   let agent: AgentInfo
   let compact: Bool
@@ -733,7 +733,7 @@ private struct TileState: View {
   /// What VoiceOver reads for the state the bar shows; nil when it shows none.
   static func word(for agent: AgentInfo) -> String? {
     switch agent.state {
-    case .ask, .approval, .working: TmuxList.stateWord(agent.state)
+    case .ask, .approval, .working: TmuxList.word(for: agent)
     case .done, .error, .aborted, .exited: agent.unread ? TmuxList.stateWord(agent.state) : nil
     case .idle: nil
     }
@@ -748,7 +748,7 @@ private struct TileState: View {
         NeedsYouPill(text: TmuxList.stateWord(agent.state) ?? "", compact: true)
       }
     case .working:
-      WorkingMark()
+      ActivityMark(activity: agent.activity)
     case .done where agent.unread:
       Image(systemName: "checkmark").font(Chrome.doneCheck).foregroundStyle(Chrome.done)
     case .error where agent.unread, .exited where agent.unread:
