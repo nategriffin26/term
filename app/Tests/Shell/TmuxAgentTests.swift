@@ -145,6 +145,9 @@ final class TmuxAgentTests: XCTestCase {
     XCTAssertEqual(fresh?.state, .working)
     let stale = agents(line(command: "zsh", seen: "1792987000", payload: payload(state: "working", t: 1_792_987_300 - 91)))["$0"]
     XCTAssertEqual(stale?.state, .exited)
+    let frozen = agents(line(payload: payload(state: "working", t: 1_792_987_300 - 91, extra: #","subs":2,"cmds":0,"wait":1"#)))["$0"]
+    XCTAssertEqual(frozen?.state, .working, "omp is still in its pane")
+    XCTAssertEqual(frozen?.activity, .stuck, "and has stopped writing")
     XCTAssertEqual(stale?.stoppedAt, at(1_792_987_300 - 91))
     XCTAssertEqual(stale?.unread, true)
     let seen = agents(line(command: "-zsh", seen: "1792987250", payload: payload(state: "ask", t: 1_792_987_200, stop: 1_792_987_150)))["$0"]

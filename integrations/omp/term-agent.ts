@@ -8,8 +8,8 @@
 //   rewrites it every 30 s) · pid · title · doing (current step) · todo [done, total, current] · q and opts (the
 //   question and its choices, or the tool waiting for approval) · last (the final answer, cut) · took (seconds the
 //   turn ran) · stop {at, why} (the last time it stopped for you) · model · think · ctx (% of the context window) ·
-//   cost (USD, subagents included) · subs (subagents running) · still (how many of those have stopped making
-//   progress) · cmds (background commands running) · wait 1 (its own turn is over or only waits on those) · stuck 1
+//   cost (USD, subagents included) · subs (subagents running) · ids (their names) · still (how many of them
+//   have stopped making progress) · cmds (background commands running) · wait 1 (its own turn is over or only waits on those) · stuck 1
 //   (nothing in it has made progress for longer than a step or a wait can take) · cwd · branch · n (grows whenever
 //   `@messages` changes, so a reader polling `@agent` sees a new message or decision)
 // Strings are cut short and non-ASCII is \u-escaped, so the value survives a tmux without a UTF-8 locale.
@@ -210,18 +210,22 @@ function moved(id, event, e) {
 
 const silent = (agent, since) => Date.now() - since > (agent.waits.size ? WAIT_SILENCE_MS : STEP_SILENCE_MS);
 
-/** What works for this session, and whether any of it still moves: `subs`, `still`, `cmds`, `wait` and `stuck`. */
+/** What works for this session, and whether any of it still moves: `subs`, `ids`, `still`, `cmds`, `wait`, `stuck`. */
 function activity() {
   const running = s.ctx?.getAsyncJobSnapshot?.()?.running ?? [];
   const subs = running.filter((job) => job?.type === "task").map((job) => ({ job, agent: s.agents.get(job.agentId ?? job.id) }));
   const still = subs.filter(({ job, agent }) => agent ? silent(agent, agent.at) : Date.now() - job.startTime > STEP_SILENCE_MS).length;
   const cmds = running.length - subs.length;
   const own = agentOf("");
-  const waits = own.waits.size > 0 || s.ending !== undefined;
-  // While it waits, its helpers' progress is its own.
-  const since = waits ? Math.max(own.at, ...subs.map(({ agent }) => agent?.at ?? 0)) : own.at;
-  const stuck = waits && subs.length && !cmds ? still === subs.length : silent(own, since);
-  return { subs: subs.length, still, cmds, wait: waits ? 1 : 0, stuck: stuck ? 1 : 0 };
+  // After its last message it waits only for its subagents (settle), whatever commands it left running.
+  const over = s.ending !== undefined;
+  const waits = over || own.waits.size > 0;
+  let stuck;
+  if (waits && still < subs.length) stuck = false;
+  else if (waits && still && (over || !cmds)) stuck = true;
+  // A helper's progress is its waiting parent's too.
+  else stuck = !over && silent(own, Math.max(own.at, ...(waits ? subs.map(({ agent }) => agent?.at ?? 0) : [])));
+  return { subs: subs.length, ids: subs.map(({ job }) => job.agentId ?? job.id), still, cmds, wait: waits ? 1 : 0, stuck: stuck ? 1 : 0 };
 }
 
 function payload() {
@@ -254,9 +258,10 @@ function payload() {
   } catch {}
   try {
     if (s.state === "working") {
-      const { subs, cmds, ...rest } = activity();
+      const { subs, ids, cmds, ...rest } = activity();
       if (subs) put("subs", subs);
-      // Said even when none run: core tells "no command" from an extension too old to say.
+      // Said even when empty, as `cmds` is below: core tells "none" from an extension too old to say.
+      put("ids", ids);
       put("cmds", cmds);
       for (const [key, value] of Object.entries(rest)) if (value) put(key, value);
     }
@@ -866,6 +871,7 @@ export default function termAgent(pi) {
   on("turn_end", () => changed(true));
 
   pi.on("session_shutdown", async (_e, ctx) => {
+    if (ctx?.agent?.kind === "sub") s.agents.delete(ctx.agent.id);
     if (!main(ctx)) return;
     try {
       s.closing = true;

@@ -20,7 +20,7 @@ function harness({ options = {} as Record<string, string>, branch = [] as object
   let clock = 1_792_987_200_100;
   let held = false;
   let seen = 0;
-  let agent: { state: string; stop: { at: number; why: string }; n?: number; subs?: number; still?: number; cmds?: number; wait?: number; stuck?: number } | undefined;
+  let agent: { state: string; stop: { at: number; why: string }; n?: number; subs?: number; still?: number; cmds?: number; wait?: number; stuck?: number; ids?: string[] } | undefined;
   let heartbeat = () => {};
   const pending: Array<() => void> = [];
   const commands: string[][] = [];
@@ -148,17 +148,21 @@ describe("what works for a session", () => {
     expect(await read()).toEqual({ state: "working", cmds: 1, wait: 1 });
     await h.tick(11 * MIN);
     expect((await read()).stuck).toBe(1);
+    expect(h.agent.ids).toEqual([]);
     await h.emit("tool_execution_end", { toolName: "wait", toolCallId: "w" }, ctx);
     expect(await read()).toEqual({ state: "working", cmds: 1 });
   });
 
-  test("stays working after its last message while a subagent runs, and is stuck once that one freezes", async () => {
-    const { h, ctx, sub, read } = await session([task("A")]);
-    await h.emit("turn_end", {}, sub("A"));
+  test("after its last message only its subagents count, each to its own limit, whatever command it left running", async () => {
+    const { h, ctx, sub, read } = await session([task("A"), bash]);
+    await h.emit("tool_execution_start", { toolName: "wait", toolCallId: "a" }, sub("A"));
     await h.emit("agent_end", { messages: [assistant("stop")] }, ctx);
-    expect(await read()).toEqual({ state: "working", subs: 1, cmds: 0, wait: 1 });
+    expect(await read()).toEqual({ state: "working", subs: 1, cmds: 1, wait: 1 });
+    expect(h.agent.ids).toEqual(["A"]);
     await h.tick(16 * MIN);
-    expect(await read()).toMatchObject({ state: "working", still: 1, stuck: 1 });
+    expect((await read()).stuck).toBeUndefined();
+    await h.tick(15 * MIN);
+    expect(await read()).toEqual({ state: "working", subs: 1, still: 1, cmds: 1, wait: 1, stuck: 1 });
   });
 });
 

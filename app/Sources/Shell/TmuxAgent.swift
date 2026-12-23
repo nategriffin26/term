@@ -231,11 +231,14 @@ extension Tmux {
     agent.branch = p["branch"] as? String
     agent.messageChanges = p["n"] as? Int
     var stoppedAt = (p["stop"] as? [String: Any])?["at"] as? TimeInterval
-    // Mid-turn, silent past its heartbeat, and its pane is back at a shell: omp died there.
-    if [.working, .ask, .approval].contains(state), let written = date("t", p),
-       now.timeIntervalSince(written) > agentStaleAfter, isShell(command) {
-      agent.state = .exited
-      stoppedAt = p["t"] as? TimeInterval
+    // Mid-turn and silent past its heartbeat: back at a shell, omp died there; still omp's pane, it is frozen.
+    if [.working, .ask, .approval].contains(state), let written = date("t", p), now.timeIntervalSince(written) > agentStaleAfter {
+      if isShell(command) {
+        agent.state = .exited
+        stoppedAt = p["t"] as? TimeInterval
+      } else {
+        agent.stuck = true
+      }
     }
     agent.stoppedAt = stoppedAt.map { Date(timeIntervalSince1970: $0) }
     // Compare wire values directly: Date's reference-epoch conversion can round a fraction.
