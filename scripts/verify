@@ -27,6 +27,7 @@ import json
 import os
 import plistlib
 import pwd
+import random
 import re
 import shutil
 import signal
@@ -95,6 +96,7 @@ def build() -> Path:
 
 ZSHRC = r"""
 PROMPT='mac %1d %# '
+unset HISTFILE  # A shell saving it as it ends would bring back the folder just removed.
 # tmux shortcuts as they are used: sessions are made and attached by hand from a plain shell.
 tma() { tmux attach-session -t "$1"; }
 tmn() { tmux new-session -s "$1"; }
@@ -478,10 +480,14 @@ def scroll_back(duo: Duo, tab: str) -> str:
     return f"the picture (rows {span(live)}, then {span(back)}, then {live[-1]} again){server} and term.log ({route})"
 
 
+# No number comes twice in a walk, so output seen twice means a command ran twice.
+numbers = iter(random.sample(range(10000, 99999), 1000))
+
+
 def type_command(duo: Duo) -> str:
     """Types a command whose output the shell computes, so the output can only be on screen if the Mac ran it.
     Shaped like a file path: Apple Vision reads those whole, where it often garbles a short word with digits."""
-    number = time.monotonic_ns() % 90000 + 10000
+    number = next(numbers)
     duo.type(f"echo out/$(({number}+1)).txt\n")
     return f"out/{number + 1}.txt"
 
