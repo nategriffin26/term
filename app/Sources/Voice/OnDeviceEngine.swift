@@ -12,6 +12,7 @@ enum OnDeviceEngine {
   /// At launch: follows Settings › Voice from then on, and sends recordings
   /// held by a failure again as soon as the speech model is ready.
   static func follow() {
+    HexModels.dropCopiesOfAMovedContainer()
     apply()
     NotificationCenter.default.addObserver(forName: .termSettingsChanged, object: nil, queue: .main) { _ in
       MainActor.assumeIsolated { apply() }

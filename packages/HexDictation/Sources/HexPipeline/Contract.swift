@@ -181,4 +181,21 @@ public enum HexModels {
         get { state.withLock { $0.allowsCellular } }
         set { state.withLock { $0.allowsCellular = newValue } }
     }
+
+    /// Deletes Core ML's compiled copies of the models when the app's container has moved since they were made.
+    /// iOS moves it at every install. Core ML files each copy under the model's full path, so it compiles the
+    /// models again for the new one and never removes the old copy: 0.6 GB per install on an iPhone Duo,
+    /// 1.3 GB in the simulator. Call at launch, before anything loads a model.
+    public static func dropCopiesOfAMovedContainer(
+        caches: URL = .cachesDirectory, container: String = NSHomeDirectory(), defaults: UserDefaults = .standard
+    ) {
+        let key = "hexdictation.compiledForContainer"
+        guard defaults.string(forKey: key) != container else { return }
+        // Core ML's folder, inside the caches folder named for the app.
+        let folders = (try? FileManager.default.contentsOfDirectory(at: caches, includingPropertiesForKeys: nil)) ?? []
+        for folder in folders {
+            try? FileManager.default.removeItem(at: folder.appending(path: "com.apple.e5rt.e5bundlecache"))
+        }
+        defaults.set(container, forKey: key)
+    }
 }

@@ -6,8 +6,9 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
                    didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
     recordLaunch()
     MicrophoneCapture.waitForSlowAudioServer()
-    Dictation.shared.transcribeLeftovers()
+    // First: it drops compiled models an install left behind, and a leftover recording loads the model.
     OnDeviceEngine.follow()
+    Dictation.shared.transcribeLeftovers()
     HexBench.runIfAsked()
     TerminalView.registerFonts()
     SessionRegistry.shared.restoreSaved()
