@@ -511,6 +511,14 @@ def ready(duo: Duo) -> None:
     if "client-resized" not in mac.tmux("show-hooks", "-g"):
         raise RuntimeError("tmux did not take the resize hook, so resizes could not be counted")
 
+    # Settings starts now, so leave() goes to an app already running, as people leave to. Coming back while it is
+    # still launching, about 0.4 s after Term leaves the screen, makes iOS drop Term's keyboard and give it back half
+    # a second later (UIKit logs "handleKeyboardChange: resignFirstResponder": its keyboard arbiter still names
+    # Settings' scene when Term reconnects), and every terminal resizes twice. That happened in 4 to 6 of 8 such
+    # returns, swipe or not, and in none with Settings running.
+    duo.simctl("launch", duo.udid, "com.apple.Preferences")
+    foreground(duo)
+
     duo.hold("open")
     # The host goes in through the app's Settings: a key made on the phone, its public half added on the Mac. The
     # simulator's keychain outlives the app, so a key from an earlier run would be the one the host picks.
@@ -741,8 +749,7 @@ def leaves(duo: Duo) -> str:
     go_to(duo, "shell")
     set_keyboard(duo, up=True)
     size, servers, resized = mac.clients()["agent"][:2], mac.mosh_servers(), mac.resizes()
-    # A swipe to a session, then leaving within about a second: the sequence after which coming back has been seen
-    # to drop and reopen the keyboard, resizing every terminal twice.
+    # A swipe to a session just before leaving: the keyboard handed to agent comes back with it.
     here = swipe(duo, forward=False)
     assert here == "agent", f"expected the swipe to show agent; the app switched to {here}"
     log = AppLog(duo)
