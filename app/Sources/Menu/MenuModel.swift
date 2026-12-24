@@ -53,6 +53,7 @@ final class MenuModel {
 
   var tab: MenuTab {
     didSet {
+      renotify(\.tab)
       if isOpen, tab != oldValue { DiagnosticLog.record(.menu, "tab", "tab=\(tab)") }
       UserDefaults.standard.set(tab.rawValue, forKey: Self.lastTabKey)
       updateThumbnails()
@@ -70,6 +71,7 @@ final class MenuModel {
   /// Every tab but Files opens at its root page; Files resumes where he left it.
   var isOpen = false {
     didSet {
+      renotify(\.isOpen)
       if isOpen != oldValue { DiagnosticLog.record(.menu, isOpen ? "opened" : "closed", "tab=\(tab)") }
       if !isOpen {
         tmuxTarget = nil
@@ -127,6 +129,16 @@ final class MenuModel {
 
   init() {
     tab = UserDefaults.standard.string(forKey: Self.lastTabKey).flatMap(MenuTab.init(rawValue:)) ?? .sessions
+  }
+
+  /// Tells observers again that `keyPath` changed, now that its new value is
+  /// stored. SwiftUI can run a view's body inside a property's willSet (a
+  /// pending ScrollView commit flushes its graph there), where the body reads
+  /// the old value and then misses the change (forums.swift.org/t/90131).
+  /// Opening the menu on Files left the tab empty that way, with no list,
+  /// spinner or error, in about 1 run of scripts/verify in 7.
+  private func renotify<Value>(_ keyPath: KeyPath<MenuModel, Value>) {
+    withMutation(keyPath: keyPath) {}
   }
 
   private func updateThumbnails() {
