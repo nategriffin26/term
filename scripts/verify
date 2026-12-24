@@ -1,0 +1,830 @@
+#!/usr/bin/env python3
+"""Use the current checkout's Term on an iPhone Duo simulator the way it is used, against a private Mac.
+
+    scripts/verify            build, then walk every step; exits 0 only when all passed
+    scripts/verify reconnect  walk only the steps whose name contains "reconnect"
+
+The "Mac" is a private sshd on a free loopback port with its own host key, client key, home folder and tmux
+server; nothing is written to the account's real ~/.ssh or home (it is a scratch setup, not a sandbox). Its
+sessions are set up as they are used: SSH exec channels get no LANG, tmux is attached by hand from a plain shell
+with a `tma` alias, agent output runs in tmux beside a plain mosh shell, and three sessions are open. mosh-server
+is the real one, started under a name unique to the run so the walk can tell its servers from any others. The app
+is given the host through its own Settings.
+
+A child process owns the Mac and takes it down when this script ends in any way, kill -9 included: it reads a
+pipe from this process and tears everything down at end of file.
+
+The terminal is drawn with Metal and exposes no text to accessibility, so each step says what judged it: the
+picture (Apple Vision OCR of a screenshot), the tmux server, the app's own term.log, or the Mac's web server.
+"""
+
+from __future__ import annotations
+
+import getpass
+import hashlib
+import http.server
+import json
+import os
+import plistlib
+import pwd
+import re
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path.home() / "Projects/ios-toolkit/lib"))
+from duo import Duo, Missed, Walk, run  # noqa: E402
+
+ROOT = Path(__file__).resolve().parent.parent
+BUILD = ROOT / "local/verify-build"
+EVIDENCE = ROOT / "local/verify"  # Where the driver keeps each step's picture.
+os.environ.setdefault("DEVELOPER_DIR", "/Applications/Xcode.app/Contents/Developer")
+
+walk = Walk("Term", "", ROOT, blind=[
+    "how a scroll or swipe feels under a finger (momentum, frame rate)",
+    "a real network dropping (here the Mac's sshd and mosh-servers are paused, or one mosh-server killed)",
+    "the real microphone and push notifications through Apple",
+], unwalked=[
+    "diagram scrolling in omp output (needs omp's drawn diagrams and their published sources)",
+    "real omp output (numbered lines stand in for it)",
+    "selection and paste, dictation, the Sessions overview's own actions, fold mode and the Screen tab",
+    "duplicate tabs, and two saved hosts reaching one tmux server",
+    "the smaller text it is read at, about 115 columns open and 80 closed (Apple Vision cannot read text that small "
+    "in a whole screenshot, so the walk keeps the default size: 85 and 59)",
+])
+
+
+# The build
+
+def core_digest() -> str:
+    """Everything build-core.sh reads, so TermCore is rebuilt exactly when it changed."""
+    files = run("git", "-C", ROOT, "ls-files", "-co", "--exclude-standard", "core", "scripts/build-core.sh",
+                "scripts/ghostty-vt.sh").split()
+    digest = hashlib.sha256()
+    for name in sorted(files):
+        path = ROOT / name
+        if path.is_file():
+            digest.update(name.encode() + b"\0" + path.read_bytes())
+    return digest.hexdigest()
+
+
+def build() -> Path:
+    BUILD.mkdir(parents=True, exist_ok=True)
+    stamp, framework, digest = BUILD / "core.sha256", ROOT / "build/TermCore.xcframework", core_digest()
+    # Someone else's build-core.sh run (newer than the stamp) may have built other sources.
+    if not (framework.exists() and stamp.exists() and stamp.read_text() == digest
+            and framework.stat().st_mtime <= stamp.stat().st_mtime):
+        print("  building TermCore (the core changed)", flush=True)
+        run("nice", ROOT / "scripts/build-core.sh", timeout=1800)
+        stamp.write_text(digest)
+    run("xcodegen", "generate", "--use-cache", "--spec", ROOT / "app/project.yml", timeout=300)
+    run("nice", "xcodebuild", "-project", ROOT / "app/Term.xcodeproj", "-scheme", "Term", "-destination",
+        "generic/platform=iOS Simulator", "-derivedDataPath", BUILD, "-quiet", "ARCHS=arm64", "build", timeout=3600)
+    app = BUILD / "Build/Products/Debug-iphonesimulator/Term.app"
+    walk.bundle = plistlib.loads((app / "Info.plist").read_bytes())["CFBundleIdentifier"]
+    return app
+
+
+# The Mac, in the child process that owns it
+
+ZSHRC = r"""
+PROMPT='mac %1d %# '
+# tmux shortcuts as they are used: sessions are made and attached by hand from a plain shell.
+tma() { tmux attach-session -t "$1"; }
+tmn() { tmux new-session -s "$1"; }
+# Output like an agent's: numbered lines, optionally paced like a live stream.
+work() { for i in {1..$2}; do printf '%s %03d  \e[36msrc/%s%03d.rs\e[0m  ok\n' $1 $i $1 $i; (( ${3:-0} )) && sleep $3; done; true; }
+"""
+
+
+def own_mac() -> None:
+    """Runs the Mac until this process's stdin ends (its parent finished or died), then takes it all down."""
+    signal.signal(signal.SIGINT, signal.SIG_IGN)  # Ctrl-C ends the parent; the pipe's end tells this one.
+    folder = Path(tempfile.mkdtemp(prefix="term-verify-", dir="/tmp"))  # Short: tmux's socket path must fit.
+    home, marker = folder / "home", folder / "bin/mosh-server"
+    for path in ("tmux", "bin", "home/projects/app/src", "home/projects/site"):
+        (folder / path).mkdir(parents=True)
+    (home / "projects/app/README.md").write_text("# app\n")
+    (home / "projects/app/src/main.rs").write_text("fn main() {}\n")
+    (home / "notes.md").write_text("notes\n")
+    real = {t: shutil.which(t) or f"/opt/homebrew/bin/{t}" for t in ("tmux", "mosh-server")}
+    # The real mosh-server under this run's own name, so its servers are found without reading others'.
+    marker.write_text(f'#!/bin/zsh\nexec -a {marker} {real["mosh-server"]} "$@"\n')
+    marker.chmod(0o755)
+    tools = sorted({str(Path(p).parent) for p in real.values()})
+    # Homebrew's tools visible to non-interactive SSH shells, and no LANG. sshd starts every shell in the account's
+    # real home whatever HOME says; move it to the scratch one.
+    (home / ".zshenv").write_text(f'export PATH="{folder}/bin:{":".join(tools)}:$PATH"\n'
+                                  f'[[ $PWD == {pwd.getpwuid(os.getuid()).pw_dir} ]] && cd ~\n')
+    (home / ".zshrc").write_text(ZSHRC)
+    for key in ("host_key", "client_key"):
+        run("ssh-keygen", "-q", "-N", "", "-t", "ed25519", "-C", f"term-verify-{key}", "-f", folder / key)
+    shutil.copy(folder / "client_key.pub", folder / "authorized_keys")
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    # macOS's own sshd differs from OpenSSH's defaults in UsePAM (needs root) and accepting LANG and LC_*. The rest
+    # keeps the account's real files out of it: no ~/.ssh/rc, no forwarding, read-only SFTP, scratch HOME and tmux.
+    (folder / "sshd_config").write_text(f"""Port {port}
+ListenAddress 127.0.0.1
+HostKey {folder}/host_key
+AuthorizedKeysFile {folder}/authorized_keys
+PidFile {folder}/sshd.pid
+StrictModes no
+UsePAM no
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PerSourcePenalties no
+PermitUserRC no
+AllowTcpForwarding no
+AllowAgentForwarding no
+AllowStreamLocalForwarding no
+X11Forwarding no
+AcceptEnv LANG LC_*
+Subsystem sftp /usr/libexec/sftp-server -R -d {home}
+SetEnv HOME={home} ZDOTDIR={home} TMUX_TMPDIR={folder}/tmux
+""")
+    sshd = subprocess.Popen(["/usr/sbin/sshd", "-D", "-e", "-f", folder / "sshd_config"],
+                            stdin=subprocess.DEVNULL, stderr=open(folder / "sshd.log", "wb"))
+
+    class Page(http.server.BaseHTTPRequestHandler):
+        """A page for links the app opens: every request's path is kept."""
+        def do_GET(self):
+            with open(folder / "requests", "a") as log:
+                log.write(self.path + "\n")
+            body = f"term verify {self.path}\n".encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_):
+            pass
+    web = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Page)
+    threading.Thread(target=web.serve_forever, daemon=True).start()
+    try:
+        end = time.monotonic() + 10
+        while "Server listening" not in (folder / "sshd.log").read_text(errors="replace"):
+            if sshd.poll() is not None or time.monotonic() > end:
+                raise RuntimeError("the private sshd did not start: " + (folder / "sshd.log").read_text()[-400:])
+            time.sleep(0.05)
+        print(json.dumps({"dir": str(folder), "port": port, "sshd": sshd.pid, "web": web.server_address[1]}), flush=True)
+        sys.stdin.read()
+    except Exception as error:
+        print(json.dumps({"error": str(error)}), flush=True)
+    finally:
+        web.shutdown()
+        clean = take_down(folder, sshd)
+        try:
+            print("clean" if clean else "unclean", flush=True)
+        except BrokenPipeError:  # The parent was killed: nobody is left to tell.
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+
+
+def fixture_processes(folder: Path, sshd: int) -> tuple[list[int], list[int]]:
+    """sshd with every process under it (the app's open connections), and this run's mosh-servers."""
+    children: dict[int, list[int]] = {}
+    servers = []
+    for line in run("ps", "-axo", "pid=,ppid=,command=").splitlines():
+        pid, parent, *command = line.split(None, 2)
+        children.setdefault(int(parent), []).append(int(pid))
+        if command and command[0].startswith(f"{folder}/bin/mosh-server "):
+            servers.append(int(pid))
+    family, i = [sshd], 0
+    while i < len(family):
+        family += children.get(family[i], [])
+        i += 1
+    return family, servers
+
+
+def take_down(folder: Path, sshd: subprocess.Popen) -> bool:
+    """Ends every process of the Mac (paused ones too) and removes its folder, keys included; whether all went."""
+    EVIDENCE.mkdir(parents=True, exist_ok=True)
+    shutil.copy(folder / "sshd.log", EVIDENCE / "sshd.log")
+    run("tmux", "-S", folder / f"tmux/tmux-{os.getuid()}/default", "kill-server", check=False)
+    for number in (signal.SIGCONT, signal.SIGKILL):
+        family, servers = fixture_processes(folder, sshd.pid)
+        for pid in family + servers:
+            try:
+                os.kill(pid, number)
+            except ProcessLookupError:
+                pass
+    sshd.wait(10)
+    shutil.rmtree(folder, ignore_errors=True)
+    return not folder.exists() and fixture_processes(folder, sshd.pid) == ([sshd.pid], [])
+
+
+# The Mac, as the walk sees it
+
+class Mac:
+    """The private Mac's owner process, and the ways the walk looks at and acts on that Mac."""
+
+    def __init__(self):
+        self.owner = subprocess.Popen([sys.executable, __file__, "--own-mac"], stdin=subprocess.PIPE,
+                                      stdout=subprocess.PIPE, text=True, start_new_session=True)
+        got = json.loads(self.owner.stdout.readline() or '{"error": "the Mac owner died"}')
+        if "error" in got:
+            raise RuntimeError(got["error"])
+        self.dir, self.port, self.sshd, self.web = Path(got["dir"]), got["port"], got["sshd"], got["web"]
+        self.user, self.frozen = getpass.getuser(), []
+        self.socket = self.dir / f"tmux/tmux-{os.getuid()}/default"
+
+    def close(self) -> bool:
+        """Ends the Mac; whether its owner took everything down."""
+        self.owner.stdin.close()
+        return self.owner.stdout.read().split()[-1:] == ["clean"]
+
+    def ssh(self, command: str) -> str:
+        """A command over an SSH exec channel, as the app's own probes run."""
+        return run("ssh", "-F", "/dev/null", "-p", str(self.port), "-i", self.dir / "client_key", "-a", "-x",
+                   "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-o", "BatchMode=yes", "-o", "LogLevel=ERROR",
+                   "-o", f"UserKnownHostsFile={self.dir}/known_hosts", "-o", "StrictHostKeyChecking=accept-new",
+                   f"{self.user}@127.0.0.1", command, timeout=30)
+
+    def trust(self, public_key: str) -> None:
+        with open(self.dir / "authorized_keys", "a") as keys:
+            keys.write(public_key.strip() + "\n")
+
+    def start_session(self, name: str, line: str) -> None:
+        """A tmux session left running: started from a shell (which has a UTF-8 locale), in a project."""
+        self.ssh(f"LANG=en_US.UTF-8 tmux new-session -d -s {name} -c ~/projects/app -x 115 -y 50")
+        self.tmux("send-keys", "-t", name, line, "Enter")
+
+    def tmux(self, *args: str) -> str:
+        return run("tmux", "-S", self.socket, *args)
+
+    def clients(self) -> dict[str, tuple[int, int, int]]:
+        """Each attached session: its client's columns, rows and pid."""
+        out = {}
+        for line in run("tmux", "-S", self.socket, "list-clients", "-F",
+                        "#{client_session} #{client_width} #{client_height} #{client_pid}", check=False).splitlines():
+            name, cols, rows_, pid = line.split()
+            out[name] = (int(cols), int(rows_), int(pid))
+        return out
+
+    def pane(self, session: str) -> list[str]:
+        return self.tmux("capture-pane", "-p", "-J", "-S", "-3000", "-t", f"={session}:").splitlines()
+
+    def resizes(self) -> int:
+        """How often a tmux client's size has changed since the hook was set."""
+        log = self.dir / "resizes"
+        return len(log.read_text().splitlines()) if log.exists() else 0
+
+    def mosh_servers(self) -> set[int]:
+        return set(fixture_processes(self.dir, self.sshd)[1])
+
+    def server_for(self, session: str) -> int | None:
+        """The mosh-server whose shell attached this tmux session, if one has (a client may come or go meanwhile)."""
+        client, servers = self.clients().get(session), self.mosh_servers()
+        pid = client[2] if client else 0
+        while pid > 1:
+            if pid in servers:
+                return pid
+            pid = int(run("ps", "-o", "ppid=", "-p", str(pid), check=False).strip() or 0)
+        return None
+
+    def freeze(self) -> None:
+        """The network drops: nothing on this Mac answers the phone, over SSH or mosh, until thaw()."""
+        self.frozen = sum(fixture_processes(self.dir, self.sshd), [])
+        for pid in self.frozen:
+            os.kill(pid, signal.SIGSTOP)
+
+    def thaw(self) -> None:
+        for pid in self.frozen:
+            os.kill(pid, signal.SIGCONT)
+        self.frozen = []
+
+    def requests(self) -> list[str]:
+        """The paths asked of the Mac's web server."""
+        log = self.dir / "requests"
+        return log.read_text().splitlines() if log.exists() else []
+
+
+mac: Mac | None = None
+# The tabs kept open, in pager order: hand-attached tmux with agent output, a plain mosh shell, more tmux.
+TABS = ["agent", "shell", "build"]
+here = TABS[-1]  # The session on screen: setup opens them in order.
+
+
+# What the app shows and logs
+
+def screen(duo: Duo) -> str:
+    """The words in a screenshot of the lit screen, whichever app is in front, read by Apple Vision."""
+    with tempfile.TemporaryDirectory() as folder:
+        png = Path(folder) / "screen.png"
+        duo.device("screenshot", str(png), "--pixel-density", "2")
+        return run("ocr", png).split("\n", 1)[-1]  # Without the "== file ==" line ocr starts with.
+
+
+def rows(text: str, tab: str) -> tuple[list[int], str]:
+    """A tab's numbered rows on the screen, top to bottom (`work` prints src/<tab>NNN.rs on each), and what is wrong
+    with them: another tab's rows, or rows out of order. One row OCR misread is let go; more is a garbled screen."""
+    seen, wrong, foreign = [], 0, set()
+    for name, number in re.findall(rf"\b({'|'.join(TABS)})(\d{{3}})\b", text):
+        if name != tab:
+            foreign.add(name)
+        elif seen and int(number) <= seen[-1]:
+            wrong += 1
+        else:
+            seen.append(int(number))
+    return seen, (f"rows of {', '.join(sorted(foreign))} on its page" if foreign else
+                  f"{wrong} rows out of order" if wrong > 1 else "")
+
+
+def shows_rows(duo: Duo, tab: str, test, what: str, within: float = 8) -> list[int]:
+    """Waits until the screen shows a tab's own rows, in order, passing the test; says what was there if never."""
+    last: list = [[], ""]
+
+    def there() -> bool:
+        last[:] = rows(screen(duo), tab)
+        return bool(last[0]) and not last[1] and test(last[0])
+    duo.expect(there, lambda: f"{what}; the screen showed {tab} rows {span(last[0])}{', ' + last[1] if last[1] else ''}", within)
+    return last[0]
+
+
+def span(seen: list[int]) -> str:
+    return f"{seen[0]}–{seen[-1]}" if seen else "none"
+
+
+def alike(text: str) -> str:
+    """Text as OCR may read it: without spaces, and with letters that look like digits taken as those digits."""
+    return text.replace(" ", "").translate(str.maketrans("OoIlSZ", "001152"))
+
+
+def tail(text: str) -> str:
+    """The last terminal lines of a screen's words, without the keyboard's letters."""
+    return " / ".join([line for line in text.splitlines() if len(line) > 3 and "esc" not in line][-3:])
+
+
+class AppLog:
+    """The app's own Library/Logs/term.log, read from a mark onwards."""
+
+    def __init__(self, duo: Duo):
+        self.file = duo.data() / "Library/Logs/term.log"
+        self.start = self.file.stat().st_size if self.file.exists() else 0
+
+    def lines(self, *words: str) -> list[str]:
+        """Lines since the mark that hold every word."""
+        with open(self.file, "rb") as f:
+            f.seek(self.start)
+            return [line for line in f.read().decode(errors="replace").splitlines() if all(w in line for w in words)]
+
+
+def step(name: str):
+    """One thing done in the app; when it goes wrong, the app's log so far is kept beside the step's picture."""
+    def add(do):
+        def walked(duo: Duo):
+            try:
+                return do(duo)
+            except Exception:
+                EVIDENCE.mkdir(parents=True, exist_ok=True)
+                shutil.copy(AppLog(duo).file, EVIDENCE / f"term-{do.__name__}.log")
+                raise
+        walk.step(name)(walked)
+        return do
+    return add
+
+
+# Moving around the app
+
+def keyboard_up(duo: Duo) -> bool:
+    return any(s.kind == "keyboard" and s.height > 100 for s in duo.look())
+
+
+def set_keyboard(duo: Duo, up: bool) -> None:
+    if keyboard_up(duo) == up:
+        return
+    width, height = duo.size()
+    # Right of printed links (a tap on one opens it) and left of the open screen's double-tap band.
+    duo.tap("Hide Keyboard") if not up else duo.tap((width * 0.6, height * 0.4))
+    duo.expect(lambda: keyboard_up(duo) == up, f"the keyboard {'up' if up else 'down'}")
+    settle(duo)
+
+
+def settle(duo: Duo) -> None:
+    """Waits until the app has stopped sizing grids (after a fold, the keyboard moving or a launch)."""
+    log, seen, quiet = AppLog(duo), -1, time.monotonic()
+
+    def still() -> bool:
+        nonlocal seen, quiet
+        now = len(log.lines("grid applied")) + len(log.lines("keyboard frame"))
+        if now != seen:
+            seen, quiet = now, time.monotonic()
+        return time.monotonic() - quiet > 1.5
+    duo.expect(still, "the app to stop resizing its terminals", 15)
+
+
+def hold(duo: Duo, pose: str) -> None:
+    if duo.pose != pose:
+        duo.hold(pose)
+        settle(duo)
+
+
+def swipe(duo: Duo, forward: bool) -> str:
+    """One swipe between sessions; the tab the app says it switched to."""
+    log = AppLog(duo)
+    width, height = duo.size()
+    duo.drag(width * (0.8 if forward else 0.2), height * 0.3, width * (-0.6 if forward else 0.6), 0, 250)
+    duo.expect(lambda: log.lines("pager switched"), f"a swipe {'forward' if forward else 'back'} to switch sessions", 5)
+    return re.search(r'tab="([^"]*)"', log.lines("pager switched")[-1]).group(1)
+
+
+def go_to(duo: Duo, tab: str) -> None:
+    """Swipes to a session, after closing a menu a failed step may have left open over it."""
+    global here
+    if duo.has(lambda s: s.label == "Close" and s.id == "xmark"):
+        duo.tap("Close")
+    for _ in TABS:
+        if here == tab:
+            return
+        here = swipe(duo, TABS.index(tab) > TABS.index(here))
+    raise Missed(f"expected to reach {tab} by swiping; the app is on {here}")
+
+
+def drag(duo: Duo, back: bool) -> str:
+    """One finger drag on the terminal, down to read back or up to come forward; how the app says it scrolled.
+    The app logs a scroll once its momentum ends, and a tap before then only stops the coasting."""
+    width, height = duo.size()
+    top, bottom = height * 0.2, height * (0.5 if keyboard_up(duo) else 0.8)
+    log = AppLog(duo)
+    duo.drag(width * 0.5, top if back else bottom, 0, (bottom - top) * (1 if back else -1), 300)
+    duo.expect(lambda: log.lines(" scroll "), "the app to log the scroll gesture", 10)
+    words = log.lines(" scroll ")[-1].split(" scroll ")[1].split()
+    return " ".join(w for w in words if "=" not in w or w.split("=")[0] in ("historyRows", "mouseTracking", "linesMoved"))
+
+
+def scroll_back(duo: Duo, tab: str) -> str:
+    """Drags back through a tab's output, then forward to where it was; what judged it."""
+    live = shows_rows(duo, tab, bool, f"{tab}'s rows")
+    route = drag(duo, back=True)
+    back = shows_rows(duo, tab, lambda r: r[-1] < live[0], f"{tab}'s rows from before {live[0]} after dragging down")
+    server = ""
+    if tab != "shell":
+        mode, position = mac.tmux("display", "-p", "-t", f"={tab}:", "#{pane_in_mode} #{scroll_position}").split()
+        assert mode == "1", f"expected tmux scrolled back in copy mode; pane_in_mode={mode}"
+        server = f", the tmux server (copy mode, {position} rows back)"
+    for _ in range(8):
+        if live[-1] in rows(screen(duo), tab)[0]:
+            break
+        drag(duo, back=False)
+    shows_rows(duo, tab, lambda r: live[-1] in r, f"row {live[-1]} again after dragging up")
+    return f"the picture (rows {span(live)}, then {span(back)}, then {live[-1]} again){server} and term.log ({route})"
+
+
+def type_command(duo: Duo) -> str:
+    """Types a command whose output the shell computes, so the output can only be on screen if the Mac ran it.
+    Shaped like a file path: Apple Vision reads those whole, where it often garbles a short word with digits."""
+    number = time.monotonic_ns() % 90000 + 10000
+    duo.type(f"echo out/$(({number}+1)).txt\n")
+    return f"out/{number + 1}.txt"
+
+
+def printed(duo: Duo, tab: str, output: str, within: float = 10) -> None:
+    """Waits for the output on the Mac's tmux pane (for a tmux tab), exactly once, and on the screen."""
+    if tab != "shell":
+        duo.expect(lambda: mac.pane(tab).count(output) == 1,
+                   lambda: f"{output} printed once by the Mac's tmux pane {tab}; it shows it {mac.pane(tab).count(output)} times", within)
+    duo.expect(lambda: alike(output) in alike(screen(duo)), lambda: f"{output} on the screen; it ends “{tail(screen(duo))}”", within)
+
+
+def command(duo: Duo, tab: str) -> str:
+    output = type_command(duo)
+    printed(duo, tab, output)
+    return output
+
+
+# Before the walk: the Mac, the host in the app, the three sessions
+
+def ready(duo: Duo) -> None:
+    global mac
+    mac = Mac()
+    mac.start_session("agent", "work agent 300")
+    mac.start_session("build", "work build 120")
+    mac.tmux("set-hook", "-g", "client-resized", f"run-shell 'echo resized >> {mac.dir}/resizes'")
+    if "client-resized" not in mac.tmux("show-hooks", "-g"):
+        raise RuntimeError("tmux did not take the resize hook, so resizes could not be counted")
+
+    duo.hold("open")
+    # The host goes in through the app's Settings: a key made on the phone, its public half added on the Mac. The
+    # simulator's keychain outlives the app, so a key from an earlier run would be the one the host picks.
+    duo.simctl("keychain", duo.udid, "reset")
+    duo.find(lambda s: s.kind == "text-view", name="the terminal")
+    if duo.has("Continue", "button"):  # The system keyboard's slide-to-type introduction on a fresh simulator.
+        duo.tap("Continue", "button")
+    duo.type("config\n")
+    duo.tap("Keys")
+    duo.tap("Add Key")  # A menu button: its kind differs between the two screens.
+    duo.tap("Generate Ed25519 Key")
+    duo.tap("Generate", "button")
+    duo.find(lambda s: s.label.startswith("id_ed25519,"), name="the new key")
+    duo.tap(lambda s: s.label.startswith("id_ed25519,"))
+    duo.tap("Copy", "button")
+    mac.trust(duo.simctl("pbpaste", duo.udid))
+    duo.tap("Back")
+    duo.tap("Back")
+    duo.find(lambda s: s.label.startswith("Hosts,"), name="Hosts in Settings")
+    duo.tap(lambda s: s.label.startswith("Hosts,"))
+    duo.tap("Add Host", "button")
+    for field, text in (("Alias", "mac"), ("HostName", "127.0.0.1"), ("Port", str(mac.port)), ("User", mac.user)):
+        if not duo.has(field, "text-field"):  # The form is a lazy list: rows below the keyboard aren't made yet.
+            duo.device("scroll", "down", "0.4")
+        duo.tap(field, "text-field")  # Focus moves from the terminal to the field only once the page is still.
+        duo.device("fill", f'role=text-field label="{field}"', text)
+    duo.tap("Save", "button")
+    duo.find(lambda s: s.label.startswith("mac, ") and s.label.endswith("· mosh"), name="the saved host")
+    duo.tap("Close")
+
+    # Each session opened as it is in use: a plain mosh shell from the local prompt, then tma by hand or a command.
+    for n, (tab, line) in enumerate(zip(TABS, ("tma agent", "work shell 150 0.03", "tma build"))):
+        if n:
+            width, height = duo.size()  # A two-finger tap opens a new tab.
+            duo.device("gesture", "tap", str(width * 0.35), str(height * 0.3), str(width * 0.65), str(height * 0.3))
+        servers = mac.mosh_servers()
+        duo.expect(lambda: "Type help for commands." in " ".join(screen(duo).split()), "a new local shell")
+        duo.type("mosh mac\n")
+        duo.expect(lambda: len(mac.mosh_servers()) > len(servers), "a mosh-server started for the new tab", 20)
+        duo.expect(lambda: "mac home %" in screen(duo), "the Mac's shell prompt in its home folder", 15)
+        duo.type(line + "\n")
+        if tab == "shell":
+            shows_rows(duo, "shell", lambda r: 150 in r, "the plain shell's 150 rows", 20)
+        else:
+            duo.expect(lambda: tab in mac.clients(), f"tma attaching tmux session {tab}")
+    settle(duo)
+
+
+# The walk, most used first
+
+@step("Scrolls back through agent output in tmux on the open screen")
+def scroll_tmux(duo: Duo) -> str:
+    hold(duo, "open")
+    go_to(duo, "agent")
+    set_keyboard(duo, up=False)
+    return f"Judged by {scroll_back(duo, 'agent')}."
+
+
+@step("Scrolls back through a plain mosh shell")
+def scroll_plain(duo: Duo) -> str:
+    hold(duo, "open")
+    go_to(duo, "shell")
+    set_keyboard(duo, up=False)
+    return f"Judged by {scroll_back(duo, 'shell')}."
+
+
+@step("Swipes between sessions, keyboard down then up, without resizing them")
+def swipes(duo: Duo) -> str:
+    global here
+    hold(duo, "open")
+    go_to(duo, "agent")
+    for up in (False, True):
+        set_keyboard(duo, up)
+        resized, log = mac.resizes(), AppLog(duo)
+        for target in ("shell", "build", "shell", "agent"):
+            here = swipe(duo, TABS.index(target) > TABS.index(here))
+            assert here == target, f"expected the swipe to show {target}; the app switched to {here}"
+            shows_rows(duo, target, bool, f"{target}'s own rows on its page")
+            assert keyboard_up(duo) == up, f"expected the keyboard to stay {'up' if up else 'down'} on {target}"
+        grids, hidden = log.lines("grid applied"), log.lines("keyboard hidden")
+        assert mac.resizes() == resized, f"expected no tmux resize during swipes; there were {mac.resizes() - resized}"
+        assert not grids, f"expected no terminal resize during swipes; term.log: {grids[0][24:]}"
+        assert not hidden, f"expected the keyboard to stay up through swipes; term.log: {hidden[0][24:]}"
+    return ("Judged by the picture (each page's own rows), the tmux server (no client resized) and term.log (no grid or "
+            "keyboard change): 4 swipes with the keyboard down, 4 with it up.")
+
+
+@step("Double-taps the right edge to open Sessions without moving the keyboard")
+def edge_double_tap(duo: Duo) -> str:
+    hold(duo, "open")
+    go_to(duo, "agent")
+    for up in (False, True):
+        set_keyboard(duo, up)
+        resized, log = mac.resizes(), AppLog(duo)
+        width, height = duo.size()
+        # Two taps back to back: the driver's own double tap never reaches the app, and spaced taps are two taps.
+        duo.device("press", f"{width * 0.93:.1f}", f"{height * 0.3:.1f}", "--count", "2", "--interval-ms", "0")
+        duo.expect(lambda: log.lines("menu opened", "tab=sessions"), "Sessions opened by a double tap at the right edge")
+        assert keyboard_up(duo) == up, f"expected the keyboard to stay {'up' if up else 'down'} as Sessions opened"
+        assert mac.resizes() == resized, f"expected no tmux resize as Sessions opened; there were {mac.resizes() - resized}"
+        duo.tap("Close")
+    return "Judged by term.log (Sessions opened), the accessibility tree (keyboard as it was) and the tmux server (no resize)."
+
+
+def drawn_size(duo: Duo) -> tuple[int, int]:
+    """The grid the app last gave its terminals, from term.log. Every tab gets the same one, and a tab is logged by
+    its name at the time (a hand-attached tmux tab is "shell" until tma), so the latest line of any tab says it."""
+    log = AppLog(duo)
+    log.start = 0
+    cols, rows_ = re.search(r"cols=(\d+) rows=(\d+)", log.lines("grid applied")[-1]).groups()
+    return int(cols), int(rows_)
+
+
+def same_size(duo: Duo, tab: str) -> tuple[int, int]:
+    """Waits until the Mac's tmux client for a tab is the size the app draws its terminals."""
+    duo.expect(lambda: mac.clients().get(tab, ())[:2] == drawn_size(duo),
+               lambda: f"the Mac's tmux client for {tab} at the app's grid {drawn_size(duo)}; "
+                       f"it is {mac.clients().get(tab, ('none',))[:2]}")
+    return drawn_size(duo)
+
+
+@step("Reads, scrolls and swipes on the closed screen with the keyboard up")
+def closed(duo: Duo) -> str:
+    global here
+    hold(duo, "open")
+    go_to(duo, "agent")
+    set_keyboard(duo, up=True)
+    opened = same_size(duo, "agent")
+    hold(duo, "closed")
+    set_keyboard(duo, up=True)
+    folded = same_size(duo, "agent")
+    assert folded[0] < opened[0], f"expected fewer columns closed than open; open {opened}, closed {folded}"
+    scrolled = scroll_back(duo, "agent")
+    resized = mac.resizes()
+    for target in ("shell", "agent"):
+        here = swipe(duo, target == "shell")
+        shows_rows(duo, target, bool, f"{target}'s own rows on its page")
+        assert keyboard_up(duo), f"expected the keyboard to stay up on {target}"
+    assert mac.resizes() == resized, f"expected no tmux resize during swipes; there were {mac.resizes() - resized}"
+    hold(duo, "open")
+    unfolded = same_size(duo, "agent")
+    assert unfolded == opened, f"expected the open size {opened} again after unfolding; it is {unfolded}"
+    return (f"Judged by the tmux server (client {opened[0]}×{opened[1]} open, {folded[0]}×{folded[1]} closed, keyboard up; "
+            f"the same again after unfolding) and, scrolling closed, by {scrolled}.")
+
+
+@step("Types a command into tmux with the keyboard up")
+def types(duo: Duo) -> str:
+    hold(duo, "open")
+    go_to(duo, "agent")
+    set_keyboard(duo, up=True)
+    output = command(duo, "agent")
+    return f"Judged by the tmux server (the pane printed {output}, computed by the shell) and the picture."
+
+
+@step("Types through a dropped connection and catches up when it returns")
+def dropped(duo: Duo) -> str:
+    hold(duo, "open")
+    go_to(duo, "agent")
+    set_keyboard(duo, up=True)
+    server, log = mac.server_for("agent"), AppLog(duo)
+    assert server, "expected a mosh-server behind the agent's tmux client before the drop"
+
+    def status(tab: str) -> list[str]:
+        return [re.search(r"kind=(\w+)", line).group(1) for line in log.lines("connection status", f'tab="{tab}"')]
+
+    def lost() -> list[str]:
+        return [t for t in TABS if "unreachable" not in status(t)]
+    mac.freeze()
+    try:
+        duo.expect(lambda: not lost(), lambda: f"every session to go unreachable; still not: {lost()}", 20)
+        output = type_command(duo)
+        time.sleep(2)  # Long enough for anything typed to have arrived, had the Mac been answering.
+        assert output not in mac.pane("agent"), f"expected {output} not to arrive while the Mac was silent"
+    finally:
+        mac.thaw()
+
+    def back() -> list[str]:
+        return [t for t in TABS if "connected" not in status(t)[status(t).index("unreachable"):]]
+    duo.expect(lambda: not back(), lambda: f"every session connected again after going unreachable; still not: {back()}", 30)
+    printed(duo, "agent", output, 30)
+    after = mac.server_for("agent")
+    assert after == server, f"expected the same mosh session to carry on; mosh-server {server} was replaced by {after}"
+    return (f"Judged by term.log (every session unreachable, then connected), the tmux server ({output}, typed during the "
+            f"drop, printed once after it, on the same mosh-server) and the picture.")
+
+
+@step("Reconnects to the same tmux session after the Mac's mosh-server ends")
+def reconnects(duo: Duo) -> str:
+    hold(duo, "open")
+    go_to(duo, "agent")
+    set_keyboard(duo, up=True)
+    old, log, tapped = mac.server_for("agent"), AppLog(duo), []
+    assert old, "expected a mosh-server behind the agent's tmux client"
+    os.kill(old, signal.SIGKILL)
+
+    def back() -> bool:
+        # Reconnect is tapped once if the app offers it; a tmux session may come back by itself first.
+        for button in [] if tapped else duo.all("Reconnect", "button")[:1]:
+            duo.tap(button)
+            tapped.append(button)
+        new = mac.server_for("agent")
+        return new is not None and new != old
+    duo.expect(back, lambda: f"a new mosh-server attached to tmux session agent; the Mac's tmux clients are "
+                             f"{sorted(mac.clients())} and the screen ends “{tail(screen(duo))}”", 60)
+    output = command(duo, "agent")
+    how = log.lines("connection reconnect ")
+    return (f"Judged by the tmux server (agent attached again; {output}, typed after, printed by its pane), the picture "
+            f"and term.log ({how[-1].split(' reconnect ')[1] if how else 'no reconnect line'}"
+            f"{'; Reconnect tapped' if tapped else ''}).")
+
+
+def foreground(duo: Duo) -> None:
+    """Brings the app back as tapping its icon does: the same process, not a fresh launch."""
+    duo.simctl("launch", duo.udid, walk.bundle)
+
+
+def leave(duo: Duo) -> None:
+    log = AppLog(duo)
+    duo.simctl("launch", duo.udid, "com.apple.Preferences")
+    duo.expect(lambda: log.lines("connection suspended"), "the app to save its sessions in the background")
+
+
+@step("Leaves the app just after a swipe and comes back to the same sessions, then relaunches it")
+def leaves(duo: Duo) -> str:
+    global here
+    hold(duo, "open")
+    go_to(duo, "shell")
+    set_keyboard(duo, up=True)
+    size, servers, resized = mac.clients()["agent"][:2], mac.mosh_servers(), mac.resizes()
+    # A swipe to a session, then leaving within about a second: the sequence after which coming back has been seen
+    # to drop and reopen the keyboard, resizing every terminal twice.
+    here = swipe(duo, forward=False)
+    assert here == "agent", f"expected the swipe to show agent; the app switched to {here}"
+    log = AppLog(duo)
+    leave(duo)
+    foreground(duo)
+    duo.expect(lambda: log.lines("connection resumed"), "the app to resume its sessions")
+    settle(duo)
+    assert mac.mosh_servers() == servers, "expected the same mosh sessions to resume; the app started new ones"
+    assert mac.resizes() == resized and mac.clients()["agent"][:2] == size, (
+        f"expected coming back to leave the terminals at {size}; tmux saw {mac.resizes() - resized} resizes "
+        f"(term.log: {[line[24:60] for line in log.lines('keyboard hidden')] or 'no keyboard hidden'})")
+    command(duo, "agent")
+
+    # iOS ends apps it has put in the background, never one in front: leave again, then end it and open it.
+    log = AppLog(duo)
+    leave(duo)
+    duo.launch()
+    duo.expect(lambda: log.lines("connection restored"), "the app to restore its sessions")
+    saved, restored = re.search(r"saved=(\d+) restored=(\d+)", log.lines("connection restored")[-1]).groups()
+    assert saved == restored == str(len(TABS)), f"expected all {len(TABS)} sessions restored; term.log: saved={saved} restored={restored}"
+    shows_rows(duo, "agent", bool, "the session left on screen, agent, after the relaunch", 15)
+    assert mac.mosh_servers() == servers, "expected the relaunched app to carry on the same mosh sessions; it started new ones"
+    here = "agent"
+    for tab in TABS:
+        go_to(duo, tab)
+        set_keyboard(duo, up=True)
+        command(duo, tab)
+    return (f"Judged by the tmux server (same mosh-servers, size and no resize after swiping, leaving and coming back; "
+            f"same mosh-servers after the relaunch), term.log (saved={saved} restored={restored}) and new output from "
+            f"every tab after each, on the Mac's panes and the picture.")
+
+
+@step("Opens a folder in Files and swipes back from beside a row")
+def files(duo: Duo) -> str:
+    hold(duo, "open")
+    go_to(duo, "agent")
+
+    def row(name: str):
+        return lambda s: s.kind == "button" and s.label.startswith(name + ",")
+    duo.tap("Files", "button")
+    duo.find(row("projects"), name="the home folder's projects row")
+    duo.tap(row("projects"))
+    inside = duo.find(row("app"), name="the projects folder's rows")
+    # The back swipe once worked only from below the list, not from beside a row.
+    duo.drag(2, inside.centre[1], duo.size()[0] * 0.6, 0, 300)
+    duo.expect(lambda: duo.has(row("projects")) and duo.has(row("notes.md")) and not duo.has(row("app")),
+               "the home folder again after swiping back from beside a row")
+    duo.tap("Close")
+    return "Judged by the accessibility tree (home's rows, then projects', then home's) and the picture."
+
+
+@step("Taps a link and Safari opens it")
+def link(duo: Duo) -> str:
+    hold(duo, "closed")
+    go_to(duo, "shell")
+    set_keyboard(duo, up=True)
+    # A page on the Mac's own web server, at a path no earlier run asked for. Rows of it fill the screen above the
+    # keyboard, so the tap lands on one; the keyboard stays up, since putting it away lays the rows out again.
+    path = f"/term-verify-{time.monotonic_ns()}"
+    duo.type(f"clear; for i in {{1..40}}; do echo http://127.0.0.1:{mac.web}{path}; done\n")
+    duo.expect(lambda: screen(duo).count(path[1:]) > 5, "rows of the link on the screen")
+    log = AppLog(duo)
+    width, height = duo.size()
+    duo.tap((width * 0.25, height * 0.25))
+    duo.expect(lambda: log.lines("tap link"), "the app to take the tap as a link")
+    opened = log.lines("tap link")[-1]
+    assert "result=opened" in opened, f"expected the link opened; term.log: {opened[24:]}"
+    duo.expect(lambda: path in mac.requests(), lambda: f"Safari asking the Mac for {path}; it asked for {mac.requests()}", 20)
+    duo.picture("safari")  # The driver's screenshot shows whichever app is in front.
+    foreground(duo)
+    return f"Judged by term.log (tap link, opened) and the Mac's web server (Safari asked for {path}); Safari in safari.jpg."
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--own-mac"]:  # The child process that owns the Mac (see Mac).
+        own_mac()
+        sys.exit()
+    try:
+        walk.run(build, ready)
+    except SystemExit as done:
+        code = done.code
+    if mac and not mac.close():
+        print("✗ The private Mac was not fully taken down: see local/verify/sshd.log", flush=True)
+        code = 1
+    sys.exit(code)
