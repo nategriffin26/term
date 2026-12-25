@@ -666,19 +666,22 @@ final class TerminalView: UIView {
 
     /// Whether the software keyboard was on screen at the last keyboard frame
     /// change; nil until one arrives (then a connected keyboard is the guess).
+    /// One answer for every terminal: held per terminal, a session switch to one
+    /// that had not seen a frame yet dropped Smart Keys and resized the grid.
     /// The simulator, and an iPhone whose keyboard is asleep, can show the
     /// software keyboard while a GCKeyboard is connected.
-    private var softwareKeyboardShown: Bool?
+    private static var softwareKeyboardShown: Bool?
 
     override var inputAccessoryView: UIView? {
-        let software = softwareKeyboardShown ?? !hardwareKeyboardAttached
+        let software = Self.softwareKeyboardShown ?? !hardwareKeyboardAttached
         guard software || showsSmartKeysWithHardwareKeyboard else { return nil }
         return (keyboardAccessory as UIView?) ?? smartKeys
     }
 
     @objc private func keyboardsChanged() {
-        softwareKeyboardShown = nil
-        updateAccessory()
+        Self.softwareKeyboardShown = nil
+        // After every terminal has heard: a frame seen while reloading must not be forgotten again.
+        DispatchQueue.main.async { [weak self] in self?.updateAccessory() }
     }
 
     /// A software keyboard is far taller than the bar; with a hardware
@@ -694,7 +697,7 @@ final class TerminalView: UIView {
         DiagnosticLog.record(.keyboard, "frame", "tab=\(DiagnosticLog.name(diagnosticName())) y=\(Int(frame.minY))"
             + " height=\(Int(frame.height)) window=\(Int(window.bounds.width))x\(Int(window.bounds.height))")
         let had = inputAccessoryView != nil
-        softwareKeyboardShown = frame.height > SmartKeysBar.height + 80
+        Self.softwareKeyboardShown = frame.height > SmartKeysBar.height + 80
         guard (inputAccessoryView != nil) != had else { return }
         DispatchQueue.main.async { [weak self] in self?.updateAccessory() }
     }
