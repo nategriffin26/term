@@ -169,7 +169,7 @@ Full logs: `local/formal/mosh-resume/{safe,reconnect,stale,foreground,reconnect-
 
 ## Attachment-discovery maintenance
 
-Re-reviewed through `b86d75a`. The final main check passed both models: **234,069 / 833,283** distinct/generated SSP states and **54 / 76** reconnect states, depths 34 and 12, in **96.17 seconds** including the real-code probe. The latest fingerprints include the batched observation scheduler, bounded preflight and cancellation callers.
+Re-reviewed through `3dcf1a7`, with the same counts on TLC 1.7.4. The main check passed both models: **234,069 / 833,283** distinct/generated SSP states and **54 / 76** reconnect states, depths 34 and 12, in **96.17 seconds** including the real-code probe. The latest fingerprints include the batched observation scheduler, bounded preflight and cancellation callers.
 
 All three historical scenarios returned exit 12 for their named invariant. In a disposable worktree, changing real `retain_from` from `<` to `<=` produced `ResumeContinuity` at depth 13 (11.09 seconds); deleting only the real suspended-install guard preserved SSP but produced `RestoredServerAlive` at depth 12 (40.24 seconds). Their traces match the retention and retirement sequences above. The worktree was removed, and the unchanged product was rerun green before recording the final caller changes.
 

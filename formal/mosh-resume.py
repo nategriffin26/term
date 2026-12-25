@@ -138,7 +138,10 @@ def check(scenario, jar, policy):
     metadata = CACHE / f"states-{os.getpid()}"
     log = CACHE / f"{scenario}.log"
     module = "MoshReconnect.tla" if scenario.startswith("reconnect") else "MoshResume.tla"
-    command = ["java", "-Xmx2g", "-XX:+UseParallelGC", "-cp", str(jar), "tlc2.TLC", "-workers", "1", "-lncheck", "final", "-noGenerateSpecTE", "-fp", "0", "-seed", "1", "-metadir", str(metadata), "-config", str(cfg), str(FORMAL / module)]
+    # TLC looks for the config beside the module.
+    spec = CACHE / module
+    spec.write_text((FORMAL / module).read_text())
+    command = ["java", "-Xmx2g", "-XX:+UseParallelGC", "-cp", str(jar), "tlc2.TLC", "-workers", "1", "-lncheck", "final", "-fp", "0", "-seed", "1", "-metadir", str(metadata), "-config", str(cfg), str(spec)]
     try:
         with log.open("w") as output:
             result = subprocess.run(command, cwd=CACHE, stdout=output, stderr=subprocess.STDOUT)

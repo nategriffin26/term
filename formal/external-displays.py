@@ -57,7 +57,7 @@ def check(scenario, jar):
     metadata = CACHE / f"states-{os.getpid()}"
     log = CACHE / f"{scenario}.log"
     command = ["java", "-Xmx4g", "-XX:+UseParallelGC", "-cp", str(jar), "tlc2.TLC", "-workers", "4",
-               "-noGenerateSpecTE", "-fp", "0", "-seed", "1", "-metadir", str(metadata),
+               "-fp", "0", "-seed", "1", "-metadir", str(metadata),
                "-config", str(FORMAL / f"displays-{scenario}.cfg"), str(FORMAL / "ExternalDisplays.tla")]
     try:
         with log.open("w") as output:

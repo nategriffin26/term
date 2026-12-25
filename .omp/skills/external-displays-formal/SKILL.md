@@ -17,7 +17,7 @@ From the repo root:
 python3 formal/external-displays.py
 ```
 
-Needs Python 3 and Java 21. It fetches TLC 1.8.0 into ignored `local/formal/` (SHA-256 `d15655eeaff4b3f7b3d65c46b838bc0f35d131b2ef4b1e473689b62c98d4726f`, checked every run; `formal/tlc.py`), checks the reviewed function bodies in `formal/external-displays-code.json`, then runs four configurations with TLC, four workers: `safe` (about 80 s, 4.1 million distinct states), then `twins`, `no-identity` and `no-identity-alone` (under 10 s each). Exit 0 means all four hold. Logs and counterexamples: `local/formal/external-displays/<config>.log`. `--scenario <config>` runs one; the two findings below expect exit 12.
+Needs Python 3 and Java 21. It fetches TLC 1.7.4 into ignored `local/formal/` (SHA-256 checked every run; `formal/tlc.py`), checks the reviewed function bodies in `formal/external-displays-code.json`, then runs four configurations with TLC, four workers: `safe` (about 80 s, 4.1 million distinct states), then `twins`, `no-identity` and `no-identity-alone` (under 10 s each). Exit 0 means all four hold. Logs and counterexamples: `local/formal/external-displays/<config>.log`. `--scenario <config>` runs one; the two findings below expect exit 12.
 
 Tool: TLA+ with TLC, because the risk is the order of events between the host, the window server, sleep, cables and crashes. Everystate 0.4.6 gives the same verdicts on all six configurations, and the same distinct-state counts on the four that hold (cross-checked when the model was written): `everystate -json -workers 1 -config formal/displays-safe.cfg formal/ExternalDisplays.tla`.
 

@@ -1,10 +1,13 @@
-"""The pinned TLC the formal runners share: fetched once into a cache, checked against its SHA-256."""
+"""The pinned TLC the formal runners share: fetched once into a cache, checked against its SHA-256.
+
+1.7.4 is the newest release whose files stay put: v1.8.0 is rebuilt from master under the same URL, so no checksum of it lasts.
+"""
 import hashlib
 from pathlib import Path
 import urllib.request
 
-VERSION = "1.8.0"
-SHA256 = "d15655eeaff4b3f7b3d65c46b838bc0f35d131b2ef4b1e473689b62c98d4726f"
+VERSION = "1.7.4"
+SHA256 = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
 URL = f"https://github.com/tlaplus/tlaplus/releases/download/v{VERSION}/tla2tools.jar"
 
 
