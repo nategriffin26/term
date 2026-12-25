@@ -198,8 +198,6 @@ impl Client {
 
     pub fn server(&self) -> SocketAddr { self.server }
     pub fn prediction_mode(&mut self, mode: PredictionMode) { self.prediction.mode = mode; self.prediction.reset(); }
-    pub fn predict_overwrite(&mut self, overwrite: bool) { self.prediction.overwrite = overwrite; }
-    pub fn set_send_delay(&mut self, delay_ms: u64) { self.send_delay = delay_ms; }
 
     /// Lower after EMSGSIZE (upstream's fallback is 500). Never fragment UDP at
     /// the IP layer deliberately; re-fragment the next SSP retransmission instead.

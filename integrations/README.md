@@ -14,8 +14,8 @@ scripts/term-host uninstall   # puts every touched file back byte for byte
 
 `install` never overwrites your config. It backs each file up, adds only Term's entries, and records what it did in
 `~/.term/host`. Adding hooks to a settings file that already exists needs `jq` or `python3`; without either it changes
-nothing and tells you what to install. If you edit a file after installing, `uninstall` removes only Term's entries and
-keeps the original backup. Start a new agent session after installing.
+nothing and tells you what to install. If you edit a settings file after installing, `uninstall` removes only
+Term's entries and keeps the original backup; an extension you edited is left in place. Start a new agent session after installing.
 
 | Agent | Reports | Cannot report |
 | --- | --- | --- |

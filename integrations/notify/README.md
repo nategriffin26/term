@@ -52,7 +52,7 @@ Every `*.json` there is a pairing; each stop is pushed to all of them, so two ph
 
 ## When it pushes
 
-It lists panes with `tmux list-panes -a -f '#{@agent}'` every 2 seconds. Whatever writes the pane option `@agent` is covered: the omp extension, the Claude Code hooks and the Codex notify hook all write the same payload, and none of them talks to the relay. A pane is a stop when its `state` is `ask`, `approval`, `done` or `error`. Its time is `stop.at` (or `since`).
+It lists panes with `tmux list-panes -a -f '#{@agent}'` every 2 seconds. Whatever writes the pane option `@agent` is covered: the omp extension, the Claude Code hooks and the Codex hooks all write the same payload, and none of them talks to the relay. A pane is a stop when its `state` is `ask`, `approval`, `done` or `error`. Its time is `stop.at` (or `since`).
 
 - Not yet seen: the stop is newer than the session option `@seen`. Prompting or answering the agent, or opening that session in Term, sets `@seen`.
 - Debounced: the stop is at least 6 seconds old. Answer inside that window and nothing is sent. The check is made again right before sending.

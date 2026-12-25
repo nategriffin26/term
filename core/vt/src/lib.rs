@@ -313,13 +313,6 @@ impl Terminal {
         Ok(t)
     }
 
-    /// A terminal restored from [`Terminal::snapshot`] bytes.
-    pub fn from_snapshot(bytes: &[u8], scrollback: usize) -> Result<Terminal, Error> {
-        let mut t = Terminal::new(1, 1, scrollback)?;
-        t.restore(bytes)?;
-        Ok(t)
-    }
-
     pub(crate) fn raw(&self) -> sys::GhosttyTerminal {
         self.raw
     }
@@ -460,16 +453,6 @@ impl Terminal {
         let _ = self.get(sys::GHOSTTY_TERMINAL_DATA_CURSOR_VISIBLE, &mut visible);
         let _ = self.get(sys::GHOSTTY_TERMINAL_DATA_CURSOR_PENDING_WRAP, &mut pending_wrap);
         Cursor { col, row, visible, pending_wrap }
-    }
-
-    /// The SGR rendition new characters are printed with.
-    pub fn pen(&self) -> Style {
-        let mut s: sys::GhosttyStyle = unsafe { zeroed() };
-        s.size = size_of::<sys::GhosttyStyle>();
-        match self.get(sys::GHOSTTY_TERMINAL_DATA_CURSOR_STYLE, &mut s) {
-            Ok(()) => Style::from_sys(&s),
-            Err(_) => Style::default(),
-        }
     }
 
     /// A DEC private (`ansi = false`) or ANSI mode.

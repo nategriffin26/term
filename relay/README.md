@@ -54,7 +54,7 @@ Run `xcodegen generate` in `app/`, then build normally. Debug uses the developme
 
 Install `term-notify` on the host, connect once in Term to verify its SSH host key, then use Settings › Notifications to enable notifications and pair that host. Unpair revokes the relay credential before removing the host file. If a network failure leaves registration uncertain, Term retains its Keychain credential so reopening the app or turning notifications off can recover safely.
 
-Settings › About › Send Daily Usage Count controls the counter, independently of push. It defaults off. Onboarding can enable it after consent with `UsageCounter.shared.setEnabled(true)`. Purchase status is never collected or transmitted; App Store Connect supplies payer counts. `ask_answered` requires an unmodified Return in the observed asking pane followed by that pane leaving its stop; merely opening or clearing a session does not count.
+Settings › About › Send Daily Usage Count controls the counter, independently of push. It defaults off. Purchase status is never collected or transmitted; App Store Connect supplies payer counts. `ask_answered` requires an unmodified Return in the observed asking pane followed by that pane leaving its stop; merely opening or clearing a session does not count.
 
 
 ## Protocol and installation
